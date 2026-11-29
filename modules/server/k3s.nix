@@ -76,7 +76,8 @@
   };
 
   # Pod/CNI traffic must not be filtered. 6443 (API server) is deliberately
-  # NOT opened; reach it over Tailscale.
+  # NOT opened; reach it through the Tailscale operator's API proxy
+  # (vega-k8s), or on the box itself.
   networking.firewall.trustedInterfaces = [ "cni0" "flannel.1" ];
   networking.firewall.checkReversePath = "loose";
 }

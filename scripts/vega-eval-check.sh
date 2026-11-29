@@ -19,6 +19,7 @@ cfg=$(nix eval --impure --json '.#nixosConfigurations.vega.config' --apply '
     trusted = c.networking.firewall.trustedInterfaces;
     docker = c.virtualisation.docker.enable;
     nm = c.networking.networkmanager.enable;
+    tailscale = c.services.tailscale.enable;
   }') || fail "could not evaluate nixosConfigurations.vega"
 
 q() { jq -r "$1" <<<"$cfg"; }
@@ -49,6 +50,7 @@ for i in cni0 flannel.1; do
 done
 [ "$(q .docker)" = false ] || fail "virtualisation.docker.enable != false"
 [ "$(q .nm)" = false ] || fail "networking.networkmanager.enable != false"
+[ "$(q .tailscale)" = false ] || fail "services.tailscale.enable != false (no host-level Tailscale on vega)"
 
 # ESO token bootstrap: service + path unit.
 eso=$(nix eval --impure --json '.#nixosConfigurations.vega.config' --apply '

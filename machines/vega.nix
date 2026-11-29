@@ -3,8 +3,10 @@
 { config, pkgs, lib, ... }:
 
 {
+  # No host-level Tailscale: the LAN is already on the tailnet through pi1's
+  # subnet route (ssh to vega's LAN address, or `ssh -J polaris`), and the
+  # cluster's tailnet presence comes from the Tailscale operator in k3s.
   imports = [
-    ../modules/server/tailscale.nix
     ../modules/server/k3s.nix
   ];
 
