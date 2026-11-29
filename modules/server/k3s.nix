@@ -27,8 +27,10 @@
 
   # Seed the 1Password service-account token for External Secrets Operator
   # (installed later by Flux) as a Kubernetes Secret, from the hand-placed
-  # /etc/op/token (same file op-secrets uses on polaris). Like op-secrets it
-  # warns and exits 0 on any problem, so a boot or switch never blocks on it.
+  # /etc/op/token (same file op-secrets uses on polaris). A missing token, or
+  # an API server not ready within 300 s, logs a warning and exits 0. A failed
+  # `kubectl apply` fails the unit (visible in `make switch` and the journal)
+  # without blocking boot. To retry manually: `systemctl start k3s-eso-bootstrap`.
   # The path unit re-runs it whenever the token file changes. The token only
   # travels via a 0600 temp file, never argv, logs or the Nix store.
   systemd.services.k3s-eso-bootstrap = {
