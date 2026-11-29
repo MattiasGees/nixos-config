@@ -50,4 +50,25 @@ done
 [ "$(q .docker)" = false ] || fail "virtualisation.docker.enable != false"
 [ "$(q .nm)" = false ] || fail "networking.networkmanager.enable != false"
 
+# ESO token bootstrap: service + path unit.
+eso=$(nix eval --impure --json '.#nixosConfigurations.vega.config' --apply '
+  c: let s = c.systemd.services.k3s-eso-bootstrap; in {
+    after = s.after;
+    requires = s.requires;
+    type = s.serviceConfig.Type;
+    wantedBy = s.wantedBy;
+    pathChanged = c.systemd.paths.k3s-eso-bootstrap.pathConfig.PathChanged;
+  }') || fail "systemd.services.k3s-eso-bootstrap missing"
+for k in after requires; do
+  [ "$(jq --arg k "$k" '.[$k] | any(.[]; . == "k3s.service")' <<<"$eso")" = true ] || fail "k3s-eso-bootstrap $k lacks k3s.service"
+done
+[ "$(jq -r .type <<<"$eso")" = oneshot ] || fail "k3s-eso-bootstrap Type != oneshot"
+[ "$(jq 'any(.wantedBy[]; . == "multi-user.target")' <<<"$eso")" = true ] || fail "k3s-eso-bootstrap not wantedBy multi-user.target"
+[ "$(jq -r .pathChanged <<<"$eso")" = /etc/op/token ] || fail "k3s-eso-bootstrap PathChanged != /etc/op/token"
+
+nix eval --impure --raw '.#nixosConfigurations.vega.config.systemd.services.k3s-eso-bootstrap.script' >"${TMPDIR:-/tmp}/k3s-eso-bootstrap.sh" \
+  || fail "could not eval k3s-eso-bootstrap script"
+if command -v shellcheck >/dev/null; then sc=(shellcheck); else sc=(nix run nixpkgs#shellcheck --); fi
+"${sc[@]}" -s bash "${TMPDIR:-/tmp}/k3s-eso-bootstrap.sh" || fail "shellcheck on k3s-eso-bootstrap script"
+
 echo "vega eval checks passed"
