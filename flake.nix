@@ -149,6 +149,12 @@
          lib = pkgs.lib;
       };
 
+      # Single-node k3s box (GMKtec M6 Ultra); replaces the Hetzner cluster.
+      nixosConfigurations.vega = mkServer "vega" rec {
+         inherit home-manager user nixpkgs githubKeys system pkgs;
+         lib = pkgs.lib;
+      };
+
       # Standalone home-manager configurations for non-NixOS systems
       # Automatically available for both x86_64-linux and aarch64-linux
       homeConfigurations =

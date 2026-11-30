@@ -44,10 +44,10 @@
     };
   };
 
-  # Ensure system profile is in PATH for SSH sessions
-  environment.shellInit = ''
-    export PATH=/run/current-system/sw/bin:$PATH
-  '';
+  # Terminfo for kitty/ghostty/alacritty/foot/wezterm/… so SSH sessions from
+  # those terminals don't fail with "can't find terminal definition for
+  # xterm-kitty".
+  environment.enableAllTerminfo = true;
 
   programs.ssh = {
     startAgent = true;

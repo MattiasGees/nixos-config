@@ -36,6 +36,7 @@ jobs:
           - nixosConfigurations.server.config.system.build.toplevel
           - nixosConfigurations.server-arm64.config.system.build.toplevel
           - nixosConfigurations.polaris-vm.config.system.build.toplevel
+          - nixosConfigurations.vega.config.system.build.toplevel
           - darwinConfigurations.macbook-m1.system
           - darwinConfigurations.pacesetter.system
     steps:
