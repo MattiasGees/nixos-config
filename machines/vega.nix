@@ -38,6 +38,12 @@
   # vega has no DNS (image pulls fail) until one is back.
   networking.nameservers = [ "192.168.1.86" "192.168.1.50" ];
 
+  # k3s API server on the LAN only, so kubectl works from the home network (and
+  # from the tailnet via pi1's subnet route) with the k3s admin kubeconfig.
+  # Anonymous requests get 401. The Tailscale operator's API proxy (vega-k8s)
+  # is the identity-based alternative.
+  networking.firewall.interfaces.eno1.allowedTCPPorts = [ 6443 ];
+
   # Docker's iptables FORWARD DROP breaks k3s pod networking (k3s ships its
   # own containerd).
   virtualisation.docker.enable = lib.mkForce false;

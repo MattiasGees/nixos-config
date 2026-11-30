@@ -16,6 +16,7 @@ cfg=$(nix eval --impure --json '.#nixosConfigurations.vega.config' --apply '
     k3sVersion = c.services.k3s.package.version;
     extraFlags = c.services.k3s.extraFlags;
     tcpPorts = c.networking.firewall.allowedTCPPorts;
+    eno1TcpPorts = c.networking.firewall.interfaces.eno1.allowedTCPPorts or [ ];
     trusted = c.networking.firewall.trustedInterfaces;
     docker = c.virtualisation.docker.enable;
     nm = c.networking.networkmanager.enable;
@@ -46,7 +47,8 @@ done
 n=$(grep -c -- '^--kube-apiserver-arg=service-account-issuer=' <<<"$flags" || true)
 [ "$n" = 1 ] || fail "expected exactly one service-account-issuer flag, found $n"
 
-[ "$(jq 'any(.tcpPorts[]; . == 6443)' <<<"$cfg")" = false ] || fail "firewall allows TCP 6443"
+[ "$(jq 'any(.tcpPorts[]; . == 6443)' <<<"$cfg")" = false ] || fail "firewall allows TCP 6443 on every interface (only eno1 should)"
+[ "$(jq 'any(.eno1TcpPorts[]; . == 6443)' <<<"$cfg")" = true ] || fail "firewall doesn't allow TCP 6443 on eno1"
 for i in cni0 flannel.1; do
   [ "$(jq --arg i "$i" 'any(.trusted[]; . == $i)' <<<"$cfg")" = true ] || fail "$i not in trustedInterfaces"
 done
