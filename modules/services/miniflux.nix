@@ -1,5 +1,5 @@
 # Miniflux (RSS reader) — a tenant of the shared PostgreSQL (postgresql.nix),
-# migrated off the Hetzner k8s cluster (migrate-miniflux.sh). The default
+# migrated off the former Hetzner k8s cluster. The default
 # createDatabaseLocally adds the `miniflux` role/DB via ensure* and connects
 # over the unix socket with peer auth. Localhost only; Caddy is the ingress.
 #
