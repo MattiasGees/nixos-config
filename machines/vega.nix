@@ -1,6 +1,6 @@
 # vega: GMKtec M6 Ultra running single-node k3s (k8s-config's vega flavour).
 # Replaces the Hetzner cluster.
-{ config, pkgs, lib, ... }:
+{ config, pkgs, lib, githubKeys, ... }:
 
 {
   # No host-level Tailscale: the LAN is already on the tailnet through pi1's
@@ -11,6 +11,11 @@
   ];
 
   networking.hostName = "vega";
+
+  # SSH: key-only, with the keys from github.com/mattiasgees.keys (the
+  # `github-keys` flake input), as on polaris.
+  users.users.mattias.openssh.authorizedKeys.keyFiles = [ githubKeys ];
+  services.openssh.settings.PasswordAuthentication = false;
 
   boot.kernelPackages = pkgs.linuxPackages;
   boot.loader.systemd-boot.enable = true;
