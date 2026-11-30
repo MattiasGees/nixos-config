@@ -40,7 +40,6 @@ in
       # koekeishiya/formulae dropped: yabai/skhd come from nixpkgs via
       # services.yabai/services.skhd, and newer Homebrew refuses the tap.
       "theseal/ssh-askpass"
-      "vitobotta/tap"                     # hetzner_k3s
     ];
     brews = [
       "theseal/ssh-askpass/ssh-askpass"
@@ -56,8 +55,6 @@ in
       "coreutils"
       "mosh"
       "lua"
-      # Brew-only CLIs (not provided / not cleanly on darwin via nixpkgs)
-      "vitobotta/tap/hetzner_k3s"
     ];
     casks = [
       "1password"

@@ -33,7 +33,7 @@ local bottom = popup.spacer(tailscale)
 -- Current exit node, remembered for the picker's checkmark.
 local current_exit = nil
 
--- Short display name for a peer DNSName ("hetzner-1.tailnet.ts.net." -> "hetzner-1")
+-- Short display name for a peer DNSName ("polaris.tailnet.ts.net." -> "polaris")
 local function short_name(dns)
   return (dns or ""):gsub("%.$", ""):gsub("%..*$", "")
 end
