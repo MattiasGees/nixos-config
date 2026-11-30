@@ -1,5 +1,5 @@
-# Karakeep (bookmark-everything app), migrated off the former Hetzner k8s
-# cluster. Design archived in the Homecluster/NixOS wiki (Specs).
+# Karakeep (bookmark-everything app). Design archived in the Homecluster/NixOS
+# wiki (Specs).
 #
 # SQLite-only (no PostgreSQL support upstream), so NOT a tenant of the shared
 # cluster. The module also brings up Meilisearch (default keyless localhost

@@ -1,6 +1,6 @@
-# Outline (team wiki), migrated off the Hetzner k8s cluster. Design archived
-# in the Homecluster/NixOS wiki (Specs); bootstrap/operator steps (1Password
-# `outline` item, public route) in the Outline service doc there.
+# Outline (team wiki). Design archived in the Homecluster/NixOS wiki (Specs);
+# bootstrap/operator steps (1Password `outline` item, public route) in the
+# Outline service doc there.
 #
 # Postgres: `databaseUrl = "local"` adds the `outline` role/DB to the shared
 # cluster (postgresql.nix) via ensure* and connects over the unix socket with

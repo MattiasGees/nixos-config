@@ -1,5 +1,4 @@
 # vega: GMKtec M6 Ultra running single-node k3s (k8s-config's vega flavour).
-# Replaces the Hetzner cluster.
 { config, pkgs, lib, githubKeys, ... }:
 
 {
