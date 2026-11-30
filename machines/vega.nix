@@ -33,8 +33,10 @@
     { address = "192.168.1.85"; prefixLength = 24; }
   ];
   networking.defaultGateway = "192.168.1.1";
-  # Pi-hole on the Pi first, Google as fallback (tried in order), as polaris.
-  networking.nameservers = [ "192.168.1.86" "8.8.8.8" ];
+  # The two Pi-holes: the Pi (primary) first, then polaris's (its HA
+  # secondary, modules/services/pihole). No public fallback: with both down,
+  # vega has no DNS (image pulls fail) until one is back.
+  networking.nameservers = [ "192.168.1.86" "192.168.1.50" ];
 
   # Docker's iptables FORWARD DROP breaks k3s pod networking (k3s ships its
   # own containerd).
