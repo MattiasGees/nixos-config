@@ -21,11 +21,20 @@
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
 
-  # Plain DHCP; the address is pinned by a DHCP reservation on the router.
-  # NetworkManager (enabled by users/default/nixos-server.nix) would fight
-  # k3s/flannel over the CNI interfaces.
+  # Static networking, as on polaris. 192.168.1.85 is also `nodeIP` in
+  # k8s-config's clusters/vega cluster-values (Prometheus scrapes the k3s
+  # control plane there), so change both together. Keep it out of the router's
+  # DHCP pool. NetworkManager (enabled by users/default/nixos-server.nix) is
+  # forced off: it would fight this config and k3s/flannel over the CNI
+  # interfaces.
   networking.networkmanager.enable = lib.mkForce false;
-  networking.useDHCP = true;
+  networking.useDHCP = false;
+  networking.interfaces.eno1.ipv4.addresses = [
+    { address = "192.168.1.85"; prefixLength = 24; }
+  ];
+  networking.defaultGateway = "192.168.1.1";
+  # Pi-hole on the Pi first, Google as fallback (tried in order), as polaris.
+  networking.nameservers = [ "192.168.1.86" "8.8.8.8" ];
 
   # Docker's iptables FORWARD DROP breaks k3s pod networking (k3s ships its
   # own containerd).

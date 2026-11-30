@@ -20,6 +20,8 @@ cfg=$(nix eval --impure --json '.#nixosConfigurations.vega.config' --apply '
     docker = c.virtualisation.docker.enable;
     nm = c.networking.networkmanager.enable;
     tailscale = c.services.tailscale.enable;
+    addr = map (a: a.address) c.networking.interfaces.eno1.ipv4.addresses;
+    gateway = c.networking.defaultGateway.address;
   }') || fail "could not evaluate nixosConfigurations.vega"
 
 q() { jq -r "$1" <<<"$cfg"; }
@@ -50,6 +52,8 @@ for i in cni0 flannel.1; do
 done
 [ "$(q .docker)" = false ] || fail "virtualisation.docker.enable != false"
 [ "$(q .nm)" = false ] || fail "networking.networkmanager.enable != false"
+[ "$(q '.addr | join(",")')" = 192.168.1.85 ] || fail "eno1 address is not 192.168.1.85"
+[ "$(q .gateway)" = 192.168.1.1 ] || fail "default gateway is not 192.168.1.1"
 [ "$(q .tailscale)" = false ] || fail "services.tailscale.enable != false (no host-level Tailscale on vega)"
 
 # ESO token bootstrap: service + path unit.
