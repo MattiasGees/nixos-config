@@ -757,7 +757,7 @@ cmd_verify() {
   case $out in
     no*) record PASS "agent via $TS_API_PROXY: kubectl auth can-i get secrets -A = no" ;;
     yes*) record FAIL "agent via $TS_API_PROXY: kubectl auth can-i get secrets -A = yes — the tailnet grant for this Mac maps to cluster admin (the agent shares the device's tailnet identity)" ;;
-    '') record PASS "agent via $TS_API_PROXY: unreachable ('$(clean "${err:-no output}")')" ;;
+    '') record PASS "agent via $TS_API_PROXY: unreachable or rejected ('$(clean "${err:-no output}")')" ;;
     *) record FAIL "agent via $TS_API_PROXY: unexpected answer '$(clean "$out")'" ;;
   esac
 
@@ -794,6 +794,23 @@ cmd_verify() {
       out="${out//[[:cntrl:]]/?}"
       record FAIL "$h: TCP forwarding NOT refused by policy; ssh said: '${out:0:200}'"
     fi
+    # On the NixOS hosts the agent's sessions have no network at all
+    # (IPAddressDeny=any on user-2001.slice, modules/server/paseo-agent-login.nix).
+    # Prove it from inside the session: a TCP connect to the host's own sshd must
+    # fail with EPERM. This also confirms the ssh login itself survived the deny.
+    case $h in
+      vega | polaris)
+        out="$(agent "$timeout_bin" 20 "$ssh_bin" -o ConnectTimeout=10 "$h" \
+          "bash -c 'exec 3<>/dev/tcp/127.0.0.1/22 && echo CONNECTED'" </dev/null 2>&1 | head -c 4096 || true)"
+        if [[ $out == *"Operation not permitted"* ]]; then
+          record PASS "$h: agent's shell has no network (connect refused: Operation not permitted)"
+        elif [[ $out == *CONNECTED* ]]; then
+          record FAIL "$h: agent's shell can open TCP connections — the user-2001.slice IPAddressDeny isn't in effect"
+        else
+          record FAIL "$h: could not test the agent's network block; ssh said: '$(clean "$out")'"
+        fi
+        ;;
+    esac
   done
 
   # (e) the agent daemon is running
