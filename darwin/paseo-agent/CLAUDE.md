@@ -34,7 +34,13 @@ Mattias reviews and rolls out every change by hand. Your job ends at a PR.
 
 Your `~/.ssh/config` already defines these (key `~/.ssh/id_ed25519`, BatchMode,
 accept-new). You log in as `paseo-agent`; no sudo anywhere. `journalctl` works
-read-only (you are in `systemd-journal`/`adm`).
+read-only: on the NixOS hosts (polaris, vega) you are in `systemd-journal`
+only; on the Ansible hosts (pi1, atni, seedbox) in `adm` + `systemd-journal`.
+
+**On polaris and vega your shell has no network access at all (by design).**
+Use `journalctl`, `systemctl status` and `ls`/`cat` of readable files there.
+Query the cluster with `kubectl` from the Mac, never via pod or ClusterIP
+addresses from a host shell.
 
 | alias     | hostname                        | what it is                                              |
 |-----------|---------------------------------|---------------------------------------------------------|
@@ -66,7 +72,9 @@ logs: API server, kubelet, containerd), `ssh polaris journalctl -u prometheus
   `kubectl describe externalsecret -n <ns> <name>` gives the reason. The fix is
   either the ExternalSecret's `remoteRef` (k8s-config PR) or the 1Password item
   itself (say so in your write-up; Mattias owns the vault).
-- **Node / k3s problems:** `ssh vega journalctl -u k3s --since '-1h' --no-pager`.
+- **Node / k3s problems:** `ssh vega journalctl -u k3s --since '-1h' --no-pager`
+  (your shell on vega has no network, so no curl to pods or ClusterIPs from
+  there).
 - **AWS is only Route53 now:** cert-manager and external-dns use IRSA through
   the `oidc-vega` issuer. There is no AWS Secrets Manager or CSI secrets driver.
 

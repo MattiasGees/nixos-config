@@ -50,6 +50,9 @@ DEFAULT_SSH_KEY=/Users/mattias/.claude/projects/-Users-mattias-Documents-git-k8s
 # mattias's admin context for vega (k3s API on the LAN, client cert).
 ADMIN_CONTEXT=${PASEO_ADMIN_CONTEXT:-vega}
 K8S_SERVER=https://192.168.1.85:6443
+# The Tailscale operator's API proxy for vega (identity mode). Never the
+# agent's endpoint; `verify` checks it can't hand the agent Secrets.
+TS_API_PROXY=https://vega-k8s.orca-lionfish.ts.net
 AM_URL=https://alertmanager.k8s.mattiasgees.be
 TOKEN_FILE=/etc/op/token
 FLEET_HOSTS=(vega polaris pi1 atni seedbox)
@@ -692,7 +695,7 @@ record() { # PASS|FAIL|SKIP DESCRIPTION (SKIP doesn't count as a failure)
 }
 
 cmd_verify() {
-  local kubectl_bin ssh_bin timeout_bin mode out rc h kcfg
+  local kubectl_bin ssh_bin timeout_bin mode out err rc h kcfg
   kubectl_bin="$(bin kubectl)"
   ssh_bin="$(bin ssh)"
   timeout_bin="$(bin timeout)"
@@ -742,6 +745,21 @@ cmd_verify() {
   else
     record FAIL "agent: kubectl auth can-i create pods/exec -A = '$(clean "${out:-error}")' (want no)"
   fi
+  # The Tailscale operator's API proxy authorizes by the caller's tailnet
+  # identity, which the agent shares with this Mac. Ask it as the agent with no
+  # kubeconfig at all (KUBECONFIG=/dev/null: system CAs, no client credentials;
+  # the token is a placeholder). It must be unreachable or answer no. stdout
+  # carries only kubectl's yes/no answer; errors go to stderr.
+  out="$(agent /usr/bin/env KUBECONFIG=/dev/null "$timeout_bin" 20 "$kubectl_bin" \
+    --server "$TS_API_PROXY" --token unused --request-timeout=15s \
+    auth can-i get secrets -A 2>"$WORK/proxy.err" </dev/null || true)"
+  err="$(tail -n 1 "$WORK/proxy.err" 2>/dev/null || true)"
+  case $out in
+    no*) record PASS "agent via $TS_API_PROXY: kubectl auth can-i get secrets -A = no" ;;
+    yes*) record FAIL "agent via $TS_API_PROXY: kubectl auth can-i get secrets -A = yes — the tailnet grant for this Mac maps to cluster admin (the agent shares the device's tailnet identity)" ;;
+    '') record PASS "agent via $TS_API_PROXY: unreachable ('$(clean "${err:-no output}")')" ;;
+    *) record FAIL "agent via $TS_API_PROXY: unexpected answer '$(clean "$out")'" ;;
+  esac
 
   # (d) fleet logins: logs readable, no sudo, no forwarding
   for h in "${FLEET_HOSTS[@]}"; do
