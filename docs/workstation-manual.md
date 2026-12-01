@@ -67,7 +67,7 @@ This repo is **one flake** (`flake.nix`) that builds several kinds of system:
 |--------|------------------|------------------|
 | `nixosConfigurations.desktop` | `mksys.nix` | Full NixOS desktop (this manual) |
 | `nixosConfigurations.{server,server-arm64,polaris,polaris-vm}` | `mkserver.nix` | Headless NixOS servers |
-| `darwinConfigurations.{macbook-m1,pacesetter,macbook-x86}` | `mkdarwin.nix` | macOS via nix-darwin |
+| `darwinConfigurations.{macbook-m1,pacesetter}` | `mkdarwin.nix` | macOS via nix-darwin |
 | `homeConfigurations.mattias` (+ `@x86_64-linux` / `@aarch64-linux`) | (inline) | Standalone home-manager, non-NixOS Linux |
 
 A **builder** is a function: give it a name + some inputs, it returns a
@@ -143,14 +143,13 @@ uses (shared with `server` and `polaris`):
 pkgs = import nixpkgs {
   inherit system;                     # x86_64-linux
   config = { allowUnfree = true; allowUnsupportedSystem = false; };
-  overlays = [ (final: prev: { ... }) (final: prev: { ... }) ];
+  overlays = [ (final: prev: { ... }) ];
 };
 ```
 
 - **`allowUnfree`** lets you install Slack, Spotify, Steam, etc.
 - **Overlays** modify the package set (see Part 6): one pins a list of packages
-  to `nixpkgs-unstable`, the other rebuilds `onnxruntime` without OpenVINO (for
-  Immich on polaris).
+  to `nixpkgs-unstable`.
 
 This overlaid `pkgs` is **passed by hand** into the builder (`inherit pkgs`), so
 every module sees the same package set — they don't each re-import nixpkgs.
@@ -388,8 +387,7 @@ The same package can be touched in several places; precedence:
      `dunst`, `slack`, `nwg-look`, `cartridges`, `steam`, `lutris`,
      `looking-glass`, `go`) at `nixpkgs-unstable.legacyPackages`. Both inputs
      currently track `nixos-unstable`, so this pin only matters when their
-     locked revisions differ;
-   - override `onnxruntime` with `openvinoSupport = false` (Immich ML on polaris).
+     locked revisions differ.
 3. **In-system overlay** (in `users/default/nixos.nix`) — rebuilds `waybar` with
    `-Dexperimental=true`.
 
@@ -410,9 +408,10 @@ Darwin and `server-arm64` / `polaris-vm` import nixpkgs without these overlays.
 | Roll back a bad change | Reboot and pick the previous generation in systemd-boot, or `sudo nixos-rebuild switch --rollback` |
 | Update all packages | `make update` (runs `nix flake update`) then `make switch` |
 
-**There is no linter or CI.** Verification means a successful build/switch.
-(The only flake check is `checks.x86_64-linux.polaris-zfs`, a VM test of the
-polaris ZFS pool script.)
+**There is no linter.** PRs run `.github/workflows/checks.yml`, which evaluates
+every host except `desktop` and runs `checks.x86_64-linux.polaris-zfs` (the only
+flake check, a VM test of the polaris ZFS pool script). `desktop` is not covered,
+so verification here means a successful build/switch.
 
 ---
 

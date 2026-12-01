@@ -3,7 +3,7 @@
 #
 # ⚠️ Mutually exclusive with GPU passthrough. To pass the card to a VM, drop
 #    this import and bind the GPU to vfio-pci instead (blacklist nvidia).
-{ config, lib, pkgs, ... }:
+{ config, ... }:
 {
   # Selects the NVIDIA driver on a headless box (does NOT enable an X server).
   services.xserver.videoDrivers = [ "nvidia" ];
@@ -20,7 +20,6 @@
     powerManagement.enable = false;
     # Keeps the driver initialised with no X session holding the GPU open.
     nvidiaPersistenced = true;
-    package = config.boot.kernelPackages.nvidiaPackages.stable;
   };
 
   # GPU utilisation, VRAM, temperature, power and NVENC/NVDEC load from

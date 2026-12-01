@@ -37,7 +37,7 @@
         # runs a release: pin a tag, and `make update-conductor` moves the pin to
         # the newest one (docs/polaris/conductor.md). No `follows`: conductor
         # builds with its own pinned nixpkgs, as its CI tested it.
-        url = "git+ssh://git@github.com/MattiasGees/conductor?ref=refs/tags/v0.4.0";
+        url = "git+ssh://git@github.com/MattiasGees/conductor?ref=refs/tags/v0.8.1";
       };
 
       # SSH public keys published on GitHub, authorized for login on the Macs
@@ -45,6 +45,16 @@
       # a key on GitHub with `nix flake update github-keys` (or `make update`).
       github-keys = {
         url = "file+https://github.com/mattiasgees.keys";
+        flake = false;
+      };
+
+      # yabai source for the Macs: Christian-SC26's fork, which handles macOS 27
+      # Mission Control (see services.yabai in darwin/configuration.nix). Pinned
+      # to a release tag; scripts/flake-update.sh (weekly PR, `make update`)
+      # moves it to the newest one. Drop once upstream yabai releases macOS 27
+      # fixes.
+      yabai-fork = {
+        url = "github:Christian-SC26/yabai/v7.3.5";
         flake = false;
       };
 
@@ -58,6 +68,7 @@
       mkServer = import ./lib/mkserver.nix;
       user = "mattias";
       githubKeys = inputs.github-keys;
+      yabaiSrc = inputs.yabai-fork;
       system = "x86_64-linux";
       pkgs  = import nixpkgs {
       inherit system; 
@@ -84,24 +95,6 @@
           lutris = inputs.nixpkgs-unstable.legacyPackages.${system}.lutris;
           looking-glass = inputs.nixpkgs-unstable.legacyPackages.${system}.looking-glass;
           go = inputs.nixpkgs-unstable.legacyPackages.${system}.go;
-        })
-        # Immich ML: nixpkgs' onnxruntime defaults openvinoSupport = stdenv.isLinux
-        # (on), so immich-machine-learning auto-selects the OpenVINO execution
-        # provider, which grabs a GPU device and fails to compile the face/OCR
-        # models ([GPU] ProgramBuilder build failed) -> HTTP 500 on every ML request,
-        # stalling the job pipeline. Build onnxruntime WITHOUT OpenVINO so Immich
-        # falls back to CPUExecutionProvider (the intended CPU inference on polaris,
-        # which has no Intel GPU). Rebuilds onnxruntime from source.
-        #
-        # Override the TOP-LEVEL (C++) onnxruntime, NOT python3Packages.onnxruntime:
-        # the python module is a wheel built from `onnxruntime.dist` and only the C++
-        # package carries the `openvinoSupport` arg (the python one errors on it). It
-        # takes the C++ package as input via python-packages.nix
-        # (`onnxruntime = pkgs.onnxruntime.override { python3Packages = self;
-        # pythonSupport = true; }`, which doesn't set openvinoSupport), so this
-        # `.override` merges and openvinoSupport=false propagates into the wheel.
-        (final: prev: {
-          onnxruntime = prev.onnxruntime.override { openvinoSupport = false; };
         })
       ];
       };
@@ -156,6 +149,12 @@
          lib = pkgs.lib;
       };
 
+      # Single-node k3s box (GMKtec M6 Ultra).
+      nixosConfigurations.vega = mkServer "vega" rec {
+         inherit home-manager user nixpkgs githubKeys system pkgs;
+         lib = pkgs.lib;
+      };
+
       # Standalone home-manager configurations for non-NixOS systems
       # Automatically available for both x86_64-linux and aarch64-linux
       homeConfigurations =
@@ -191,7 +190,7 @@
         };
 
       darwinConfigurations.macbook-m1 = mkDarwin "macbook-m1" rec {
-        inherit darwin home-manager user githubKeys;
+        inherit darwin home-manager user githubKeys yabaiSrc;
         system = "aarch64-darwin";
         pkgs = import nixpkgs {
           inherit system;
@@ -201,18 +200,8 @@
       };
 
       darwinConfigurations.pacesetter = mkDarwin "pacesetter" rec {
-        inherit darwin home-manager user githubKeys;
+        inherit darwin home-manager user githubKeys yabaiSrc;
         system = "aarch64-darwin";
-        pkgs = import nixpkgs {
-          inherit system;
-          config = { allowUnfree = true; };
-        };
-        lib = pkgs.lib;
-      };
-
-      darwinConfigurations.macbook-x86 = mkDarwin "macbook-x86" rec {
-        inherit darwin home-manager user;
-        system = "x86_64-darwin";
         pkgs = import nixpkgs {
           inherit system;
           config = { allowUnfree = true; };

@@ -92,8 +92,4 @@
   # Claude Code plugins/marketplaces/MCP servers, set up on each switch by the
   # same bootstrap the Mac uses (claude-code itself comes from pkgs/dev.nix).
   home-manager.users.mattias.imports = [ ../modules/programs/claude-code-bootstrap.nix ];
-
-  # Terminfo for kitty/alacritty/foot/wezterm/… so SSH sessions from those
-  # terminals don't fail with "can't find terminal definition for xterm-kitty".
-  environment.enableAllTerminfo = true;
 }

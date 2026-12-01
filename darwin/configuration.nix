@@ -4,7 +4,7 @@
 #  post-activation hooks. Per-host bits live in machines/<host>.nix.
 #
 
-{ config, pkgs, user, system, ... }:
+{ config, pkgs, lib, user, system, yabaiSrc, ... }:
 let
   wallpaper = ../wallpapers/Sienna.jpg;   # Desktop background, set in postActivation
 in
@@ -22,8 +22,6 @@ in
   # User packages come from home-manager (pkgs/*.nix via
   # users/default/home-manager.nix), not environment.systemPackages.
 
-  nixpkgs.config.allowBroken = true;
-
   homebrew = {                            # Declare Homebrew using Nix-Darwin
     enable = true;
     onActivation = {
@@ -36,15 +34,14 @@ in
       };
     };
     taps = [
-      "FelixKratz/formulae"
+      # FelixKratz/formulae dropped: sketchybar comes from nixpkgs (patched)
+      # via services.sketchybar below.
       # "homebrew/cask-drivers"
       # koekeishiya/formulae dropped: yabai/skhd come from nixpkgs via
       # services.yabai/services.skhd, and newer Homebrew refuses the tap.
       "theseal/ssh-askpass"
-      "vitobotta/tap"                     # hetzner_k3s
     ];
     brews = [
-      "FelixKratz/formulae/sketchybar"
       "theseal/ssh-askpass/ssh-askpass"
       # "ddcctl"
       # "ykman"
@@ -58,8 +55,6 @@ in
       "coreutils"
       "mosh"
       "lua"
-      # Brew-only CLIs (not provided / not cleanly on darwin via nixpkgs)
-      "vitobotta/tap/hetzner_k3s"
     ];
     casks = [
       "1password"
@@ -110,17 +105,54 @@ in
       "font-jetbrains-mono"
       "font-jetbrains-mono-nerd-font"
       "font-source-code-pro"
-      # SF Pro / SF Mono: the Homebrew casks (font-sf-pro/font-sf-mono) are
-      # broken upstream (Apple renamed the .pkg inside the DMG). Install these
-      # two fonts manually from https://developer.apple.com/fonts/.
+      "font-sf-pro"
+      "font-sf-mono"
     ];
   };
+
+  # sketchybarrc runs under Homebrew's lua (SbarLua is built against it), and
+  # several items shell out to brew CLIs; nix-darwin's agent PATH lacks them.
+  launchd.user.agents.sketchybar.path = [ "/opt/homebrew/bin" ];
 
   # scripts/setup-brew-wm.sh mirrors yabai/skhd/jankyborders for Macs without
   # nix-darwin (work laptop) — keep the two in sync.
   services = {
+    # Config lives in darwin/modules/sketchybar (home-manager, ~/.config).
+    # macOS 27.2 puts an invisible MenuBarAgent window (level 25) over the top
+    # strip of notched displays while the menu bar auto-hides, swallowing all
+    # hover/clicks on the bar. The patch (strayer/SketchyBar@dd43bf6) lifts the
+    # bar above it only while the menu bar is hidden. Drop it once upstream
+    # fixes FelixKratz/SketchyBar#852 in a release.
+    sketchybar = {
+      enable = true;
+      package = pkgs.sketchybar.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [
+          ./modules/sketchybar/patches/macos27-menubar-agent.patch
+        ];
+      });
+    };
+    # Upstream yabai 7.1.25 doesn't know macOS 27 and never notices Mission
+    # Control there (27.2's Dock no longer posts the AXExpose* notifications),
+    # so windows dragged to another space in Mission Control snap back or leave
+    # a BSP gap (asmvik/yabai#2851). Christian-SC26's fork detects Mission
+    # Control via WindowManager's overlay windows and works around 27.2 jumping
+    # spaces when Mission Control opens (#2847). Built from source with the
+    # nixpkgs recipe from a fork release (the `yabai-fork` flake input, moved
+    # to the newest tag by scripts/flake-update.sh); setup-brew-wm.sh installs
+    # the fork's Homebrew tap. Go back to upstream (both places) once it
+    # releases macOS 27 fixes.
     yabai = {                             # Tiling window manager
       enable = true;
+      package =
+        let
+          # yabai's version lives in src/yabai.c (#define MAJOR/MINOR/PATCH).
+          yabaiC = builtins.readFile "${yabaiSrc}/src/yabai.c";
+          part = name: builtins.head (builtins.match ".*#define ${name} +([0-9]+).*" yabaiC);
+        in
+        pkgs.yabai.overrideAttrs (old: {
+          version = "${part "MAJOR"}.${part "MINOR"}.${part "PATCH"}";
+          src = yabaiSrc;
+        });
       enableScriptingAddition = true;     # Loads SA on startup & sets up sudoers
       config = {
         layout = "bsp";
@@ -162,7 +194,7 @@ in
     skhd = {
       enable = true;
       skhdConfig = ''
-        shift + alt - r : sudo launchctl kickstart -k system/org.nixos.yabai-sa && launchctl kickstart -k gui/$(id -u)/org.nixos.skhd && brew services restart sketchybar
+        shift + alt - r : sudo launchctl kickstart -k system/org.nixos.yabai-sa && launchctl kickstart -k gui/$(id -u)/org.nixos.skhd && launchctl kickstart -k gui/$(id -u)/org.nixos.sketchybar
         shift + alt - y : launchctl kickstart -k gui/$(id -u)/org.nixos.yabai && sudo launchctl kickstart -k system/org.nixos.yabai-sa
 
         shift + alt - t : ghostty

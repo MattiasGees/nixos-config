@@ -1,5 +1,5 @@
-# Karakeep (bookmark-everything app), migrated off the Hetzner k8s cluster
-# (migrate-karakeep.sh). Design archived in the Homecluster/NixOS wiki (Specs).
+# Karakeep (bookmark-everything app). Design archived in the Homecluster/NixOS
+# wiki (Specs).
 #
 # SQLite-only (no PostgreSQL support upstream), so NOT a tenant of the shared
 # cluster. The module also brings up Meilisearch (default keyless localhost
@@ -76,8 +76,8 @@
     }
   '';
 
-  # sqlite3 CLI for ops: the consistency-dump unit below, the migration script
-  # (migrate-karakeep.sh), and the runbook's verify steps all shell out to it.
+  # sqlite3 CLI for ops: the consistency-dump unit below and the runbook's
+  # verify steps shell out to it.
   environment.systemPackages = [ pkgs.sqlite ];
 
   # Storage on the fast pool. DATA_DIR can't be repointed cleanly — the module
