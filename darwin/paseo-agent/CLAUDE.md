@@ -38,17 +38,42 @@ read-only (you are in `systemd-journal`/`adm`).
 
 | alias     | hostname                        | what it is                                              |
 |-----------|---------------------------------|---------------------------------------------------------|
+| `vega`    | `192.168.1.85`                  | NixOS, single-node k3s — the Kubernetes cluster (LAN address, reached over the tailnet via pi1's subnet route) |
 | `polaris` | `polaris.orca-lionfish.ts.net`  | NixOS home server: monitoring, media, Postgres, KVM, ZFS |
 | `pi1`     | `pi1.orca-lionfish.ts.net`      | Raspberry Pi (Ansible-managed)                          |
-| `atni`    | `atni.orca-lionfish.ts.net`     | app host (Ansible-managed); PHP-FPM / opcache alerts    |
+| `atni`    | `atni.orca-lionfish.ts.net`     | atni (Hetzner VM): app host (Ansible-managed); PHP-FPM / opcache alerts |
 | `seedbox` | `100.101.146.28`                | seedbox (Ansible-managed); **read-only, GETs only**     |
 
-Examples: `ssh polaris journalctl -u prometheus --since '-1h' --no-pager`,
-`ssh atni systemctl status php-fpm`.
+Examples: `ssh vega journalctl -u k3s --since '-1h' --no-pager` (node and k3s
+logs: API server, kubelet, containerd), `ssh polaris journalctl -u prometheus
+--since '-1h' --no-pager`, `ssh atni systemctl status php-fpm`.
+
+## Kubernetes (vega)
+
+- **What it is:** single-node k3s on NixOS. The host is `machines/vega.nix` +
+  `modules/server/k3s.nix` in nixos-config; everything running in it comes from
+  k8s-config's flavour `config/flavours/vega`, reconciled by Flux.
+- **Access:** your `~/.kube/config` (context `vega`) talks to the k3s API at
+  `https://192.168.1.85:6443` as a read-only ServiceAccount: get/list/watch, no
+  Secrets, no exec/attach/port-forward. Use only that kubeconfig. Never use
+  another context or endpoint — in particular not the Tailscale operator's API
+  proxy (`vega-k8s`), which would authenticate you as this Mac's tailnet
+  identity instead of `paseo-agent`.
+- **Secrets:** External Secrets syncs every cluster secret from the 1Password
+  vault `vega` (ClusterSecretStore `onepassword`). You can read ExternalSecret
+  and ClusterSecretStore objects and their status, never the values. A missing
+  or failing secret shows up as not Ready in `kubectl get externalsecret -A`;
+  `kubectl describe externalsecret -n <ns> <name>` gives the reason. The fix is
+  either the ExternalSecret's `remoteRef` (k8s-config PR) or the 1Password item
+  itself (say so in your write-up; Mattias owns the vault).
+- **Node / k3s problems:** `ssh vega journalctl -u k3s --since '-1h' --no-pager`.
+- **AWS is only Route53 now:** cert-manager and external-dns use IRSA through
+  the `oidc-vega` issuer. There is no AWS Secrets Manager or CSI secrets driver.
 
 ## Prometheus / Alertmanager (HTTP GET only)
 
-The Hetzner k3s cluster's monitoring stack. Query it; never mutate it.
+The vega cluster's monitoring stack (kube-prometheus-stack). Query it; never
+mutate it.
 
 ```bash
 # Instant query
@@ -67,6 +92,8 @@ curl -s 'https://alertmanager.k8s.mattiasgees.be/api/v2/alerts' | jq
 
 (Alertmanager host is inferred from the `<service>.k8s.mattiasgees.be` ingress
 pattern; confirm from the alert's `generatorURL`/`externalURL` if unsure.)
+Alertmanager's routing and receivers live in k8s-config's
+`config/bases/prometheus-config/values.yaml`.
 
 ## Repositories you can open PRs against
 
@@ -76,29 +103,35 @@ verification, commit, push only your own branch
 (`git push -u origin agent/<name>`), and open a PR with `gh pr create`. Never
 push to a default branch. Mattias merges and rolls out.
 
-### k8s-config — GitOps for the Hetzner k3s cluster (Flux CD + Kustomize + Helm)
-- **Controls:** cluster workloads, Prometheus/Alertmanager rules and routing,
-  dashboards, the Paseo Hub/adapter.
+### k8s-config — GitOps for the vega k3s cluster (Flux CD + Kustomize + Helm)
+- **Controls:** cluster workloads (`clusters/vega`, flavour
+  `config/flavours/vega`, bases under `config/bases/`), Prometheus rules,
+  Alertmanager routing (`config/bases/prometheus-config/values.yaml`),
+  dashboards, ExternalSecrets, the Paseo Hub/adapter.
 - **PR base:** `main`.
 - **Verify before PR:**
-  - `kustomize build config/flavours/hetzner` (renders cleanly).
-  - Rule changes: `promtool check rules <file>` and, where tests exist,
-    `promtool test rules config/bases/<base>/tests/*.test.yaml`.
-  - Optionally a server-side dry run of a single rendered manifest with
-    `kubectl apply --dry-run=server -f -` (read-only; makes no change).
+  - `bash scripts/check-vega.sh` (builds the cluster, the flavour and every
+    Flux Kustomization path in it).
+  - `kustomize build config/bases/<base>` for the base you changed.
+  - Rule changes: `promtool check rules <file>` and, where tests exist, the
+    command in the header of `config/bases/<base>/tests/*.test.yaml` (it
+    renders the rules with `yq` first, then `promtool test rules`).
 - **Rollout (Mattias):** merge → Flux reconciles. Un-hashed ConfigMap value
   changes may need `flux reconcile`; hashed base values roll on their own.
 
-### nixos-config — nix-darwin + home-manager + NixOS for the Macs, polaris, Pis
-- **Controls:** this Mac (`macbook-m1`), `pacesetter`, `polaris`, and host
-  configs; your own user lives here.
+### nixos-config — nix-darwin + home-manager + NixOS for the Macs, polaris, vega, Pis
+- **Controls:** this Mac (`macbook-m1`), `pacesetter`, `polaris`, `vega` (the
+  k3s host: `machines/vega.nix`, `modules/server/k3s.nix`), and host configs;
+  your own user lives here.
 - **PR base:** `mattias`.
 - **Verify before PR:**
   - macOS: `nix build .#darwinConfigurations.macbook-m1.system --impure`.
-  - **polaris is `x86_64-linux` and cannot be fully built on this Mac.** Prove it
-    composes instead: `nix eval .#nixosConfigurations.polaris.config.system.build.toplevel.drvPath --impure`.
+  - **polaris and vega are `x86_64-linux` and cannot be fully built on this
+    Mac.** Prove they compose instead:
+    `nix eval .#nixosConfigurations.<host>.config.system.build.toplevel.drvPath --impure`.
+    For vega also run `bash scripts/vega-eval-check.sh`.
 - **Rollout (Mattias):** `make switch` on the target host (`darwin-rebuild` on the
-  Macs, `nixos-rebuild` on polaris/Pis).
+  Macs; `make switch NIXNAME=vega` run on vega; `nixos-rebuild` on polaris/Pis).
 
 ### ansible — pi1, atni, seedbox (and pi2)
 - **Controls:** OS/user/service config on the Ansible-managed hosts.
@@ -110,7 +143,9 @@ push to a default branch. Mattias merges and rolls out.
   scope hosts).
 
 ### infrastructure — AWS/GCP IAM and cloud infra (Terraform)
-- **Controls:** IRSA roles, secret access, cloud resources.
+- **Stacks:** `kubernetes` (the `oidc-vega` issuer + the Route53 IRSA roles for
+  cert-manager/external-dns), `atni` (Hetzner VM), `github` (CI
+  identities for this repo), `terraform` (remote state).
 - **PR base:** `master`.
 - **Verify before PR:** `terraform fmt -check` and `terraform validate` only.
   **The plan comes from CI** on the PR — do not run `terraform plan`/`apply`

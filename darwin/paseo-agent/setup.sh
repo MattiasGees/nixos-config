@@ -10,10 +10,11 @@
 # with `sudo -u paseo-agent -H`, and on macOS any same-uid process can read
 # another's environment (ps -E), so the ONLY secret ever handed to an
 # agent-owned process is the single-purpose Hub enroll_key (daemons:enroll),
-# once, for `hub connect`. admin_key / dispatch_key / Hetzner tokens are used
-# by mattias-side processes only and are never written to the agent's files.
+# once, for `hub connect`. admin_key / the dispatch key / the atni read-only
+# token are used by mattias-side processes only and are never written to the
+# agent's files.
 #
-# 1Password contract — two vaults:
+# 1Password contract — three vaults:
 #   vault paseo-agent (the Mac's service account reads ONLY this; exactly what
 #   darwin/paseo-agent/*.tpl renders):
 #     ssh-key     private_key             -> ~/.ssh/id_ed25519
@@ -21,16 +22,21 @@
 #     claude      oauth_token             -> CLAUDE_CODE_OAUTH_TOKEN
 #     kubeconfig  kubeconfig              -> ~/.kube/config
 #   vault paseo-agent-admin (script only; the service account has NO access):
-#     hub                 dispatch_key (runs:dispatch -> AWS),
-#                         admin_key (configuration:install + :validate; mattias only),
+#     hub                 admin_key (configuration:install + :validate; mattias only),
 #                         enroll_key (daemons:enroll only; the agent sees it once)
-#     hetzner             k8s_readonly_token, atni_readonly_token (-> GitHub secrets)
+#     hetzner             atni_readonly_token (atni (Hetzner VM) -> GitHub secret)
 #     op-service-account  token (backup of /etc/op/token)
+#   vault vega (the cluster's External Secrets store; the Mac's service account
+#   has NO access — this script only writes to it, as mattias):
+#     paseo-hub-api-key   Secure Note, notesPlain = the Hub dispatch key
+#                         (runs:dispatch only) -> Secret paseo/paseo-hub-api-key
 
 umask 077
 
 VAULT=paseo-agent
 ADMIN_VAULT=paseo-agent-admin
+CLUSTER_VAULT=vega
+HUB_KEY_ITEM=paseo-hub-api-key
 AGENT=paseo-agent
 AGENT_HOME=/Users/paseo-agent
 AGENT_BIN=/etc/profiles/per-user/paseo-agent/bin
@@ -41,13 +47,12 @@ PASEO=/Applications/Paseo.app/Contents/Resources/bin/paseo
 GH_OWNER=MattiasGees
 EXPECTED_FP='SHA256:mkLMyBqIppY4PsJhLnBLpwFDdHiD4ZeJp7ipkGQXE+E'
 DEFAULT_SSH_KEY=/Users/mattias/.claude/projects/-Users-mattias-Documents-git-k8s-config/sdd-paseo/agent-key/id_ed25519
-ADMIN_CONTEXT=${PASEO_ADMIN_CONTEXT:-hetzner-master1}
-K8S_SERVER=https://195.201.228.14:6443
+# mattias's admin context for vega (k3s API on the LAN, client cert).
+ADMIN_CONTEXT=${PASEO_ADMIN_CONTEXT:-vega}
+K8S_SERVER=https://192.168.1.85:6443
 AM_URL=https://alertmanager.k8s.mattiasgees.be
 TOKEN_FILE=/etc/op/token
-AWS_REGION=eu-west-1
-AWS_SECRET_NAME=paseo-hub-api-key
-FLEET_HOSTS=(polaris pi1 atni seedbox)
+FLEET_HOSTS=(vega polaris pi1 atni seedbox)
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -84,7 +89,7 @@ trap 'rm -rf "$WORK"' EXIT
 # -e preserves VAR, which the caller has set via a command prefix, e.g.
 #   PASEO_HUB_API_KEY="$enroll_key" agent -e PASEO_HUB_API_KEY /path/to/paseo ...
 # (env, not argv). The agent can read that environment while CMD runs, so
-# only ever pass it the enroll_key — never admin_key or dispatch_key.
+# only ever pass it the enroll_key — never admin_key or the dispatch key.
 agent() {
   local keep=""
   while [ $# -gt 0 ]; do
@@ -153,6 +158,8 @@ field_set() {
 # (OP_VALUE="" with OP_ALLOW_EMPTY=1 blanks the field); it is fed to op as a
 # JSON item template on stdin, so multi-line values survive intact and nothing
 # secret is on argv. Failures die explicitly (callers may run it in an `if`).
+# FIELD=notesPlain (TYPE STRING) is the item's notes, as External Secrets
+# reads Secure Notes (purpose NOTES).
 op_put() {
   local vault=$1 item=$2 field=$3 type=$4
   if [ -z "${OP_VALUE:-}" ] && [ -z "${OP_ALLOW_EMPTY:-}" ]; then
@@ -163,14 +170,17 @@ op_put() {
       jq --arg f "$field" --arg t "$type" '
         if any(.fields[]?; .label == $f)
         then .fields |= map(if .label == $f then (.value = $ENV.OP_VALUE | .type = $t) else . end)
-        else .fields += [{id: $f, label: $f, type: $t, value: $ENV.OP_VALUE}]
+        else .fields += [{id: $f, label: $f, type: $t, value: $ENV.OP_VALUE}
+                         + (if $f == "notesPlain" then {purpose: "NOTES"} else {} end)]
         end' |
       op item edit "$item" --vault "$vault" >/dev/null ||
       die "1Password: could not update $vault/$item/$field"
     say "1Password: updated $vault/$item/$field"
   else
     jq -n --arg title "$item" --arg f "$field" --arg t "$type" \
-      '{title: $title, category: "SECURE_NOTE", fields: [{id: $f, label: $f, type: $t, value: $ENV.OP_VALUE}]}' |
+      '{title: $title, category: "SECURE_NOTE",
+        fields: [{id: $f, label: $f, type: $t, value: $ENV.OP_VALUE}
+                 + (if $f == "notesPlain" then {purpose: "NOTES"} else {} end)]}' |
       op item create - --vault "$vault" >/dev/null ||
       die "1Password: could not create $vault/$item"
     OP_ITEMS[$vault]="${OP_ITEMS[$vault]:+${OP_ITEMS[$vault]}$'\n'}$item"
@@ -188,6 +198,7 @@ op_get() {
 }
 
 # prompt_field VAULT ITEM FIELD TYPE HINT — ask for a missing value (empty = skip).
+# Input is hidden for CONCEALED fields and for notesPlain (only used for keys).
 prompt_field() {
   local vault=$1 item=$2 field=$3 type=$4 hint=$5 val=""
   if field_set "$vault" "$item" "$field"; then
@@ -195,7 +206,7 @@ prompt_field() {
     return 0
   fi
   # (`|| val=""`: EOF on stdin counts as "skip", not a set -e abort.)
-  if [ "$type" = CONCEALED ]; then
+  if [ "$type" = CONCEALED ] || [ "$field" = notesPlain ]; then
     read -rsp "$vault/$item/$field ($hint). Paste it, hidden; empty = skip for now: " val || val=""
     printf '\n' >&2
   else
@@ -317,8 +328,12 @@ cmd_init() {
 
   ensure_vault "$VAULT"
   ensure_vault "$ADMIN_VAULT"
+  # The cluster's vault already exists (External Secrets reads it); never create it.
+  op vault get "$CLUSTER_VAULT" >/dev/null 2>&1 ||
+    die "1Password vault $CLUSTER_VAULT not found or not accessible (the cluster's External Secrets vault; this script doesn't create it)"
   load_items "$VAULT"
   load_items "$ADMIN_VAULT"
+  load_items "$CLUSTER_VAULT"
 
   # Rendered onto the Mac (vault the service account reads).
   init_ssh_key "$ssh_key"
@@ -333,11 +348,12 @@ cmd_init() {
   fi
 
   # Script-only (admin vault; never rendered, the service account can't read it).
-  prompt_field "$ADMIN_VAULT" hetzner k8s_readonly_token CONCEALED "Hetzner Cloud console > k8s project > Security > API tokens, Read-only"
-  prompt_field "$ADMIN_VAULT" hetzner atni_readonly_token CONCEALED "Hetzner Cloud console > atni project > Security > API tokens, Read-only"
-  prompt_field "$ADMIN_VAULT" hub dispatch_key CONCEALED "Hub > Settings > API keys: a key with ONLY runs:dispatch ticked (goes to AWS Secrets Manager)"
+  prompt_field "$ADMIN_VAULT" hetzner atni_readonly_token CONCEALED "atni (Hetzner VM): Hetzner Cloud console > atni project > Security > API tokens, Read-only"
   prompt_field "$ADMIN_VAULT" hub admin_key CONCEALED "Hub > Settings > API keys: a key with ONLY configuration:install + configuration:validate ticked (mattias-side deploy/listing only)"
   prompt_field "$ADMIN_VAULT" hub enroll_key CONCEALED "Hub > Settings > API keys: a key with ONLY daemons:enroll ticked (handed to the agent once by hub-connect; revoke it afterwards)"
+
+  # The cluster's vault (External Secrets; the Mac's service account can't read it).
+  prompt_field "$CLUSTER_VAULT" "$HUB_KEY_ITEM" notesPlain STRING "Hub > Settings > API keys: a key with ONLY runs:dispatch ticked. External Secrets syncs this into the cluster as Secret paseo/paseo-hub-api-key"
 
   init_service_account
   say "next: make switch NIXNAME=macbook-m1   # renders the agent's secrets from 1Password"
@@ -437,36 +453,51 @@ cmd_github() {
 # ---------------------------------------------------------------------------
 # secrets
 # ---------------------------------------------------------------------------
+# (a) atni (Hetzner VM) read-only token -> GitHub Actions secret, via stdin.
+# (b) The Hub dispatch key reaches the cluster through External Secrets (vault
+#     $CLUSTER_VAULT, item $HUB_KEY_ITEM); nothing to copy, so just force a
+#     re-sync as mattias and report the result. Only status is read, never
+#     the Secret.
 cmd_secrets() {
   require_op
-  local v cur
-  v="$(op_get "$ADMIN_VAULT/hetzner/k8s_readonly_token")"
-  printf '%s' "$v" | gh secret set HCLOUD_TOKEN_READONLY -R "$GH_OWNER/infrastructure"
-  say "GitHub: set HCLOUD_TOKEN_READONLY on $GH_OWNER/infrastructure (always re-set: Actions secrets can't be read back to compare)"
+  local v es before after cond ready detail
   v="$(op_get "$ADMIN_VAULT/hetzner/atni_readonly_token")"
   printf '%s' "$v" | gh secret set HCLOUD_TOKEN_ATNI_READONLY -R "$GH_OWNER/infrastructure"
-  say "GitHub: set HCLOUD_TOKEN_ATNI_READONLY on $GH_OWNER/infrastructure"
-
-  aws sts get-caller-identity >/dev/null 2>&1 ||
-    die "AWS credentials don't work — run 'aws login' and re-run 'paseo-agent-setup secrets'"
-  v="$(op_get "$ADMIN_VAULT/hub/dispatch_key")"
-  if aws secretsmanager describe-secret --region "$AWS_REGION" --secret-id "$AWS_SECRET_NAME" >/dev/null 2>&1; then
-    cur="$(aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$AWS_SECRET_NAME" \
-      --query SecretString --output text 2>/dev/null || true)"
-    if [ "$cur" = "$v" ]; then
-      skip "AWS: $AWS_SECRET_NAME ($AWS_REGION) already holds hub/dispatch_key"
-    else
-      printf '%s' "$v" | aws secretsmanager put-secret-value --region "$AWS_REGION" \
-        --secret-id "$AWS_SECRET_NAME" --secret-string file:///dev/stdin >/dev/null
-      say "AWS: updated $AWS_SECRET_NAME ($AWS_REGION) from hub/dispatch_key"
-    fi
-  else
-    printf '%s' "$v" | aws secretsmanager create-secret --region "$AWS_REGION" \
-      --name "$AWS_SECRET_NAME" --secret-string file:///dev/stdin >/dev/null
-    say "AWS: created $AWS_SECRET_NAME ($AWS_REGION) from hub/dispatch_key"
-  fi
   v=""
-  cur=""
+  say "GitHub: set HCLOUD_TOKEN_ATNI_READONLY on $GH_OWNER/infrastructure (always re-set: Actions secrets can't be read back to compare)"
+
+  es="$(kubectl --context "$ADMIN_CONTEXT" -n paseo get externalsecret "$HUB_KEY_ITEM" \
+    --ignore-not-found -o name 2>/dev/null)" ||
+    die "could not query ExternalSecret paseo/$HUB_KEY_ITEM via context $ADMIN_CONTEXT (cluster unreachable, or External Secrets not installed yet?)"
+  if [ -z "$es" ]; then
+    skip "no ExternalSecret paseo/$HUB_KEY_ITEM on $ADMIN_CONTEXT yet (merge the k8s-config paseo PR, then 'paseo-agent-setup reconcile')"
+    return 0
+  fi
+  before="$(kubectl --context "$ADMIN_CONTEXT" -n paseo get externalsecret "$HUB_KEY_ITEM" \
+    -o jsonpath='{.status.refreshTime}' 2>/dev/null || true)"
+  kubectl --context "$ADMIN_CONTEXT" -n paseo annotate externalsecret "$HUB_KEY_ITEM" force-sync="$(date +%s)" --overwrite >/dev/null ||
+    die "could not annotate ExternalSecret paseo/$HUB_KEY_ITEM via context $ADMIN_CONTEXT"
+  say "forced a refresh of ExternalSecret paseo/$HUB_KEY_ITEM; waiting up to 30s"
+  after=$before
+  for _ in $(seq 15); do
+    sleep 2
+    after="$(kubectl --context "$ADMIN_CONTEXT" -n paseo get externalsecret "$HUB_KEY_ITEM" \
+      -o jsonpath='{.status.refreshTime}' 2>/dev/null || true)"
+    if [ -n "$after" ] && [ "$after" != "$before" ]; then break; fi
+  done
+  [ "$after" != "$before" ] ||
+    say "WARNING: no new sync recorded within 30s; the Ready condition below may predate the refresh"
+  # The ExternalSecret object holds a 1Password reference and status, no value.
+  cond="$(kubectl --context "$ADMIN_CONTEXT" -n paseo get externalsecret "$HUB_KEY_ITEM" -o json 2>/dev/null |
+    jq -c '[.status.conditions[]? | select(.type == "Ready")][0] // {}' 2>/dev/null || true)"
+  [ -n "$cond" ] || cond='{}'
+  ready="$(clean "$(jq -r '.status // "unknown"' <<<"$cond")")"
+  detail="$(clean "$(jq -r '"\(.reason // "?"): \(.message // "")"' <<<"$cond")")"
+  if [ "$ready" = True ]; then
+    say "ExternalSecret paseo/$HUB_KEY_ITEM Ready=True ($detail)"
+  else
+    die "ExternalSecret paseo/$HUB_KEY_ITEM Ready=$ready ($detail) — is $CLUSTER_VAULT/$HUB_KEY_ITEM (notesPlain) set? (paseo-agent-setup init)"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -483,15 +514,25 @@ cmd_reconcile() {
 # ---------------------------------------------------------------------------
 # kubeconfig
 # ---------------------------------------------------------------------------
+# The agent talks to vega's k3s API directly on the LAN ($K8S_SERVER) with its
+# own read-only ServiceAccount token. NEVER point it at the Tailscale
+# operator's API proxy (vega-k8s): that proxy runs in identity mode and would
+# authenticate the agent as this device's tailnet identity, not as paseo-agent.
 cmd_kubeconfig() {
   require_op
   load_items "$VAULT"
-  local token ca cfg cur want got
+  local token ca cfg cur want got admin_server
+  # The CA comes from the admin context, so it must be for the same endpoint.
+  admin_server="$(kubectl config view --minify --context "$ADMIN_CONTEXT" \
+    -o jsonpath='{.clusters[0].cluster.server}')" ||
+    die "no kube context $ADMIN_CONTEXT (set PASEO_ADMIN_CONTEXT)"
+  [ "$admin_server" = "$K8S_SERVER" ] ||
+    die "context $ADMIN_CONTEXT points at $admin_server, expected $K8S_SERVER (the k3s API on vega's LAN address)"
   token="$(kubectl --context "$ADMIN_CONTEXT" -n paseo get secret paseo-agent-token \
     -o jsonpath='{.data.token}' | base64 -d)" ||
     die "could not read Secret paseo/paseo-agent-token via context $ADMIN_CONTEXT"
   [ -n "$token" ] || die "Secret paseo/paseo-agent-token has no token yet"
-  ca="$(kubectl config view --raw --minify --context "$ADMIN_CONTEXT" \
+  ca="$(kubectl config view --raw --minify --flatten --context "$ADMIN_CONTEXT" \
     -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')"
   if [ -z "$ca" ]; then
     ca="$(kubectl --context "$ADMIN_CONTEXT" -n paseo get secret paseo-agent-token \
@@ -503,16 +544,16 @@ cmd_kubeconfig() {
     'apiVersion: v1' \
     'kind: Config' \
     'clusters:' \
-    '- name: hetzner' \
+    '- name: vega' \
     '  cluster:' \
     "    server: $K8S_SERVER" \
     "    certificate-authority-data: $ca" \
     'contexts:' \
-    '- name: hetzner' \
+    '- name: vega' \
     '  context:' \
-    '    cluster: hetzner' \
+    '    cluster: vega' \
     "    user: $AGENT" \
-    'current-context: hetzner' \
+    'current-context: vega' \
     'users:' \
     "- name: $AGENT" \
     '  user:' \
@@ -675,7 +716,15 @@ cmd_verify() {
     record PASS "agent cannot read $ADMIN_HOME/.kube/config"
   fi
 
-  # (c) the agent's kubeconfig is read-only
+  # (c) the agent's kubeconfig targets vega's API directly (never the
+  # Tailscale operator proxy) and is read-only
+  out="$(agent /usr/bin/env "$kcfg" "$kubectl_bin" config view --minify \
+    -o 'jsonpath={.clusters[0].cluster.server}' 2>/dev/null || true)"
+  if [ "$out" = "$K8S_SERVER" ]; then
+    record PASS "agent: kubeconfig server is $K8S_SERVER"
+  else
+    record FAIL "agent: kubeconfig server is '$(clean "${out:-error}")' (want $K8S_SERVER)"
+  fi
   if agent /usr/bin/env "$kcfg" "$kubectl_bin" get nodes >/dev/null 2>&1; then
     record PASS "agent: kubectl get nodes works"
   else
@@ -764,10 +813,12 @@ usage() {
   cat <<'EOF'
 paseo-agent-setup — set up the read-only Paseo investigation agent (run as mattias)
 
-  init [--ssh-key PATH]      create the paseo-agent + paseo-agent-admin vaults and items (prompts for
-                             missing values), store the agent SSH key, write /etc/op/token for make switch
+  init [--ssh-key PATH]      create the paseo-agent + paseo-agent-admin vaults and items and the Hub
+                             dispatch key note in vault vega (prompts for missing values), store the
+                             agent SSH key, write /etc/op/token for make switch
   github [--infrastructure]  protect-mattias ruleset on nixos-config, then invite + accept the bot on the repos
-  secrets                    Hetzner read-only tokens -> GitHub secrets; Hub dispatch key -> AWS Secrets Manager
+  secrets                    atni read-only token -> GitHub secret; force-sync + report the Hub dispatch key's
+                             ExternalSecret (1Password vault vega -> Secret paseo/paseo-hub-api-key)
   reconcile                  flux reconcile flux-system, paseo, prometheus-csp, prometheus; list paseo pods
   kubeconfig                 build the agent's read-only kubeconfig from the cluster and store it in 1Password
   hub-connect                enroll the agent daemon with the Hub (enroll-only key) and print its daemon slug

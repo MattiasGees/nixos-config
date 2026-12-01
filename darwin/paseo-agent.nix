@@ -16,11 +16,14 @@
 #  key, its env file (CLAUDE_CODE_OAUTH_TOKEN, GH_TOKEN), its kubeconfig and the
 #  bot's git identity are rendered from the `paseo-agent` 1Password vault by
 #  op-secrets (darwin/op-secrets.nix) at every `make switch`; the templates in
-#  ./paseo-agent/*.tpl hold only op:// references. The Hub keys and Hetzner
-#  tokens live in a second vault, `paseo-agent-admin`, that the Mac's service
-#  account can't read; only the `paseo-agent-setup` script
-#  (./paseo-agent/setup.sh) uses them. Rotation = change the value in
-#  1Password + `make switch`.
+#  ./paseo-agent/*.tpl hold only op:// references. The Hub admin/enroll keys
+#  and the atni (Hetzner VM) read-only token live in a second vault,
+#  `paseo-agent-admin`, that the Mac's service account can't read; only the
+#  `paseo-agent-setup` script (./paseo-agent/setup.sh) uses them. The Hub
+#  dispatch key lives in the cluster's vault `vega` (External Secrets syncs it
+#  to Secret paseo/paseo-hub-api-key); the service account can't read that
+#  either. Rotation = change the value in 1Password + `make switch` (for the
+#  dispatch key: `paseo-agent-setup secrets`, or wait for the hourly refresh).
 #
 { config, lib, pkgs, user, ... }:
 
@@ -49,7 +52,7 @@ let
   setupScript = pkgs.writeShellApplication {
     name = "paseo-agent-setup";
     runtimeInputs = with pkgs; [
-      gh jq kubectl awscli2 fluxcd openssh coreutils gnused curl prometheus-alertmanager git
+      gh jq kubectl fluxcd openssh coreutils gnused curl prometheus-alertmanager git
     ];
     text = builtins.readFile ./paseo-agent/setup.sh;
   };
@@ -332,6 +335,9 @@ in
             };
           in
           {
+            # vega has no host-level Tailscale: its LAN address, reached over
+            # the tailnet via pi1's subnet route (192.168.1.0/24).
+            "vega" = common // { HostName = "192.168.1.85"; };
             "polaris" = common // { HostName = "polaris.orca-lionfish.ts.net"; };
             "pi1" = common // { HostName = "pi1.orca-lionfish.ts.net"; };
             "atni" = common // { HostName = "atni.orca-lionfish.ts.net"; };
@@ -374,6 +380,7 @@ in
             "Bash(kubectl config current-context:*)"
             "Bash(kubectl config view:*)"
             # Read-only fleet logins (ssh <host> <cmd>).
+            "Bash(ssh vega:*)"
             "Bash(ssh polaris:*)"
             "Bash(ssh pi1:*)"
             "Bash(ssh atni:*)"
