@@ -7,6 +7,10 @@
   # cluster's tailnet presence comes from the Tailscale operator in k3s.
   imports = [
     ../modules/server/k3s.nix
+    # Read-only SSH login for the Paseo investigation agent (journal access,
+    # e.g. `journalctl -u k3s`; no sudo, no forwarding, no network). The k3s admin
+    # kubeconfig and /etc/op/token stay root-only.
+    ../modules/server/paseo-agent-login.nix
   ];
 
   networking.hostName = "vega";

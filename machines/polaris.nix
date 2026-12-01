@@ -11,6 +11,8 @@
     ../modules/server/data-nfs-backup.nix
     ../modules/server/mattias-nfs.nix
     ../modules/server/op-secrets.nix
+    # Read-only SSH login for the Paseo investigation agent.
+    ../modules/server/paseo-agent-login.nix
     # No nvidia.nix here: polaris-vm (aarch64) inherits this file, so the
     # driver is wired via hardware/polaris-extra.nix instead.
     ../modules/media/common.nix
