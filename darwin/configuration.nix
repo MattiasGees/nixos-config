@@ -62,7 +62,6 @@ in
       "firefox"
       # "akiflow"
       "corelocationcli"
-      "launchcontrol"
       "kitty"
       "gpg-suite"
       "google-chrome"
