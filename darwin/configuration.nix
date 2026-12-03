@@ -62,7 +62,6 @@ in
       "firefox"
       # "akiflow"
       "corelocationcli"
-      "beeper"
       "launchcontrol"
       "kitty"
       "gpg-suite"
