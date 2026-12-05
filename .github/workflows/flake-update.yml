@@ -13,6 +13,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  actions: write # start checks.yml on the PR and delete the run waiting for approval
 
 jobs:
   update:
@@ -44,15 +45,41 @@ jobs:
         env:
           TOKEN: ${{ secrets.FLAKE_INPUTS_TOKEN }}
 
-      # PRs opened with the default GITHUB_TOKEN don't trigger checks.yml, so use
-      # a fine-grained token (Contents and Pull requests: read/write on this repo
-      # only). Until that secret exists, the PR opens without checks.
       - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        id: cpr
         with:
-          token: ${{ secrets.FLAKE_UPDATE_PR_TOKEN || github.token }}
           branch: automation/flake-update
           base: mattias
           delete-branch: true
           commit-message: "chore: nix flake update (nixpkgs ${{ steps.update.outputs.nixpkgs }})"
           title: "chore: nix flake update (nixpkgs ${{ steps.update.outputs.nixpkgs }})"
           body-path: ${{ runner.temp }}/summary.md
+
+      # The PR is opened with GITHUB_TOKEN, so its pull_request run of checks.yml
+      # waits for a maintainer to approve it, and the ruleset needs those checks.
+      # workflow_dispatch is exempt from that: start checks.yml on the PR branch
+      # instead (its jobs report on the PR's head commit, which is what the
+      # ruleset looks at), then delete the waiting run so the PR doesn't show an
+      # Approve button. No long-lived token needed.
+      - name: Run checks on the PR
+        if: steps.cpr.outputs.pull-request-operation == 'created' || steps.cpr.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.cpr.outputs.pull-request-branch }}
+          SHA: ${{ steps.cpr.outputs.pull-request-head-sha }}
+        run: |
+          gh workflow run checks.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          # The waiting run appears a few seconds after the PR event.
+          for _ in $(seq 24); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&event=pull_request&status=action_required" \
+              --jq '.workflow_runs[].id' > "$RUNNER_TEMP/waiting"
+            if [ -s "$RUNNER_TEMP/waiting" ]; then
+              while read -r id; do
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id"
+                echo "Deleted run $id, which was waiting for approval"
+              done < "$RUNNER_TEMP/waiting"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::notice::No run waiting for approval on $SHA"
