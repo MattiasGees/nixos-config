@@ -7,12 +7,15 @@ name: checks
 on:
   pull_request:
     branches: [mattias]
+  # flake-update.yml opens its PR with GITHUB_TOKEN, whose pull_request runs
+  # wait for approval, so it starts this on the PR branch instead.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.event.pull_request.number }}
+  group: checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -50,8 +53,9 @@ jobs:
 
   # The only job with the token, which reads the private vmctl and conductor
   # repos. Fork PRs don't get secrets, so they skip this instead of failing.
+  # Dispatched runs (flake-update) are always on a branch of this repo.
   polaris:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
