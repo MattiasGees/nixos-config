@@ -11,6 +11,7 @@ darwin.lib.darwinSystem {
     ../machines/shared.nix
     ../darwin/configuration.nix
     ../darwin/paseo.nix
+    ../darwin/spotlight.nix
 
     {
       documentation.enable = false;
