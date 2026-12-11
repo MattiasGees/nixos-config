@@ -46,7 +46,7 @@ in
     # DoH forwarder. Loopback-only bind (:5053) — Pi-hole reaches it via the
     # shared host net namespace; the LAN never sees it.
     dnsproxy = {
-      image = "adguard/dnsproxy:v0.86.0";
+      image = "adguard/dnsproxy:v0.87.1";
       cmd = [ "--listen" "127.0.0.1" "--port" "5053" ]
         ++ map (u: "--upstream=${u}") dohUpstreams;
       extraOptions = [ "--network=host" ];
