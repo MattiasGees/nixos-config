@@ -130,6 +130,8 @@ alias cat="bat "
 
 # Rebuild nix config (darwin)
 alias switch="sudo NIXPKGS_ALLOW_UNFREE=1 make -C /Users/mattias/Documents/git/nixos-config switch"
+# Claude Code login over SSH: unlock Keychain first so the login lands where GUI apps (Paseo) read it
+alias claude-login-ssh="security unlock-keychain ~/Library/Keychains/login.keychain-db && claude auth login"
 
 # ─────────────────────────────────────────────────────────────
 # Work
