@@ -78,7 +78,7 @@
       # like cudaPackages.cuda_compat on x86_64 — they have no x86_64 src and die
       # with "variable $src or $srcs should point to the source" (nixpkgs#458799).
       # Pinning it here prunes them from the closure regardless of how the build is
-      # invoked; without this, ollama-cuda fails to build on polaris.
+      # invoked (this broke ollama-cuda on polaris).
       config = { allowUnfree = true; allowUnsupportedSystem = false; };
       overlays = [
         # Pin these to nixpkgs-unstable. Both inputs currently track
