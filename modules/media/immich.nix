@@ -9,10 +9,14 @@
 # BullMQ queue/cache state is ephemeral and needs no backup.
 #
 # Machine learning runs on CPU (default); CUDA is a deferred follow-up.
-# Listens on localhost:2283 (default), no firewall hole — Caddy is the ingress.
 # Prometheus metrics (host, API, repository timings, job queues) on :9283 (API
-# worker) and :9284 (microservices worker), all interfaces, opened on
-# tailscale0 only. Not Immich's default 8081/8082: Pi-hole's web UI owns 8081.
+# worker) and :9284 (microservices worker), opened on tailscale0 only. Not
+# Immich's default 8081/8082: Pi-hole's web UI owns 8081.
+#
+# Since 3.4.3 the metrics servers bind to IMMICH_HOST (`host`) like the app,
+# so `host = "::"` (all interfaces, dual-stack) is what lets Prometheus reach
+# them over the tailnet. That also puts the web app on all interfaces, but
+# :2283 has no firewall hole anywhere, so Caddy stays its only ingress.
 #
 # mediaLocation is a plain dir inside the existing encrypted `tank/data`
 # dataset, so the originals sit on the redundant pool and ride the restic sweep.
@@ -27,6 +31,7 @@
 {
   services.immich = {
     enable = true;
+    host = "::"; # see the metrics note above
     mediaLocation = "/srv/data/immich";
     accelerationDevices = [ "/dev/nvidia0" "/dev/nvidiactl" "/dev/nvidia-uvm" ];
     environment = {
