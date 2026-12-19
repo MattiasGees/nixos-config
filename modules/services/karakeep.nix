@@ -28,9 +28,9 @@
 
   services.karakeep = {
     enable = true;
-    # No `package` override: karakeep's better-sqlite3 core-dumps on Node 24
-    # (karakeep-app/karakeep#2989), but nixpkgs now pins nodejs_22 itself and
-    # the package no longer accepts a `nodejs` override arg.
+    # No `package` override needed: the better-sqlite3 core dump on Node 24
+    # (karakeep-app/karakeep#2989) is fixed upstream (#2996), so nixpkgs dropped
+    # its nodejs_22 pin and builds with the default nodejs again.
     #
     # OPENAI_API_KEY for the web + workers units (workers do the inference).
     environmentFile = "/var/lib/secrets/karakeep.env";
@@ -39,10 +39,18 @@
       DB_WAL_MODE = "true";
       DISABLE_NEW_RELEASE_CHECK = "true"; # Nix-managed; silence the update nag.
       DISABLE_SIGNUPS = "true"; # the migrated DB already contains the admin account.
-      # Carried over verbatim from the k8s ConfigMap, where gpt-4o-mini was
-      # pinned "due to bug".
-      INFERENCE_TEXT_MODEL = "gpt-4o-mini";
-      INFERENCE_IMAGE_MODEL = "gpt-4o-mini";
+      # Text model: upstream default (gpt-6-luna since 0.34). The old
+      # gpt-4o-mini pin worked around karakeep#2985 (max_tokens sent to a
+      # reasoning model), fixed in 0.33.2: with the default OpenAI config
+      # Karakeep now sends max_completion_tokens.
+      #
+      # Image model (image tagging + LLM OCR): upstream still defaults to
+      # gpt-4o-mini, which OpenAI retires on 2027-01-14 with gpt-6-luna as the
+      # replacement (accepts image input). Reasoning effort "none" keeps
+      # gpt-4o-mini's non-reasoning behaviour; otherwise the model can spend all
+      # of INFERENCE_MAX_OUTPUT_TOKENS reasoning and return nothing (#3425).
+      INFERENCE_IMAGE_MODEL = "gpt-6-luna";
+      OPENAI_IMAGE_REASONING_EFFORT = "none";
       OCR_USE_LLM = "true";
       # Pinned: the default 0 picks a random port.
       WORKERS_PORT = "9213";
