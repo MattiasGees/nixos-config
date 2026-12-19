@@ -165,6 +165,24 @@ systemctl list-timers restic-backups-polaris
 *Good:* shows a next-run time at (or shortly after, if `Persistent` caught a
 missed run) the next 03:00.
 
+**D.11 — Monthly integrity check.**
+`restic-check-polaris` runs `restic check` on the 1st of each month at 05:00.
+It verifies the repo structure and downloads pack subset *m*/12 (*m* = the
+month), so every pack file is read back once a year, about 30 GiB of egress a
+month. To run it now (it holds an exclusive lock, so not around 03:00):
+
+```bash
+sudo systemctl start restic-check-polaris.service
+sudo journalctl -u restic-check-polaris
+systemctl list-timers restic-check-polaris
+```
+
+*Good:* the log ends with `no errors were found` and the unit exits 0; the
+timer shows the next 1st of the month at 05:00. A failed check leaves the unit
+failed (NodeSystemdServiceFailed); a timer that stops firing trips
+PolarisResticCheckStale. If check reports errors, don't prune: follow restic's
+"Troubleshooting" docs (`restic repair index` / `repair snapshots`).
+
 ---
 
 ## E. Restoring for real
