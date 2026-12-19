@@ -56,7 +56,7 @@
   services.outline = {
     enable = true;
     publicUrl = "https://wiki.gees.dev";
-    # 3002, not 3000 — karakeep already binds 0.0.0.0:3000 (and open-webui 3001).
+    # 3002, not 3000 — karakeep already binds 0.0.0.0:3000.
     port = 3002;
     # TLS terminated upstream (Cloudflare tunnel + Caddy); don't 301-loop.
     forceHttps = false;

@@ -1,5 +1,5 @@
 # NVIDIA RTX 3080 (Ampere) driver for HOST use — NVENC transcoding (Plex,
-# Immich), CUDA (Ollama). Imported from hardware/polaris-extra.nix.
+# Immich). Imported from hardware/polaris-extra.nix.
 #
 # ⚠️ Mutually exclusive with GPU passthrough. To pass the card to a VM, drop
 #    this import and bind the GPU to vfio-pci instead (blacklist nvidia).
@@ -14,8 +14,8 @@
   hardware.nvidia = {
     # TEMPORARY: held at the 595 branch (nixpkgs' production moved to 620).
     # A driver change needs a reboot: until then the loaded kernel module and
-    # the new userspace libs mismatch and nvidia-smi, NVENC (Plex, Immich) and
-    # CUDA (Ollama) all fail. Drop this pin in the same switch as the next
+    # the new userspace libs mismatch and nvidia-smi and NVENC (Plex, Immich)
+    # fail. Drop this pin in the same switch as the next
     # planned reboot. Hashes are from nixpkgs 0bb8272's nvidiaPackages.production.
     package = config.boot.kernelPackages.nvidiaPackages.mkDriver {
       version = "595.112.07";

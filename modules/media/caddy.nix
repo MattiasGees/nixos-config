@@ -55,8 +55,6 @@ in
     virtualHosts."immich.polaris.mattiasgees.be".extraConfig = proxy 2283;
     virtualHosts."miniflux.polaris.mattiasgees.be".extraConfig = proxy 8080;
     virtualHosts."karakeep.polaris.mattiasgees.be".extraConfig = proxy 3000;
-    # Open WebUI (open-webui.nix).
-    virtualHosts."chat.polaris.mattiasgees.be".extraConfig = proxy 3001;
     # Pi-hole admin UI (pihole.nix), moved off :80/:443 to :8081.
     virtualHosts."pihole.polaris.mattiasgees.be".extraConfig = proxy 8081;
     # Outline (outline.nix); also public at wiki.gees.dev via cloudflared.nix.
