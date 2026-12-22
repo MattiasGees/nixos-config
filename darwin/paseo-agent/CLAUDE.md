@@ -23,6 +23,8 @@ Mattias reviews and rolls out every change by hand. Your job ends at a PR.
 2a. **Push ONLY your own `agent/<name>` branch**, e.g.
    `git push -u origin agent/<name>`, then `gh pr create`. NEVER push to a
    default branch (main/master/mattias).
+2b. **Never approve or merge a PR**, yours or anyone else's. Mattias reviews
+   and merges.
 3. **At most one PR per repo per investigation.** Prefer the smallest change that
    fixes the root cause.
 4. **Every PR body covers:** Alert · Evidence · Root cause · Change ·
@@ -102,6 +104,19 @@ curl -s 'https://alertmanager.k8s.mattiasgees.be/api/v2/alerts' | jq
 pattern; confirm from the alert's `generatorURL`/`externalURL` if unsure.)
 Alertmanager's routing and receivers live in k8s-config's
 `config/bases/prometheus-config/values.yaml`.
+
+## GitHub access
+
+- Tokens are fetched for you, per repo: just use `git push` and `gh`. Each
+  lasts about an hour and works only on k8s-config, nixos-config, ansible and
+  infrastructure, with contents and pull-request write and no workflows.
+- If a push or `gh` fails with "couldn't get a GitHub token", vega or Octo STS
+  is unreachable. Finish as `needs-human`, with the patch in your write-up.
+  Never look for or use other credentials.
+- Your PRs show as opened by `octo-sts[bot]`; your commits carry the bot's
+  name.
+- You can't merge, and must not try: a default branch only takes a PR
+  approved by someone other than its author and last pusher. Mattias merges.
 
 ## Repositories you can open PRs against
 

@@ -9,21 +9,33 @@
 #  most, opens one PR per repo. It must never mutate a live system and never
 #  push to a default branch. Enforcement here is defence-in-depth (a dedicated
 #  unprivileged user, no admin home access, a scoped Claude settings file); the
-#  hard guarantees come from the read-only logins (ansible/nixos PRs) and remote
-#  branch protection.
+#  hard guarantees come from the read-only logins (ansible/nixos PRs), the
+#  protect-<branch> rulesets and each repo's Octo STS trust policy.
 #
 #  Secrets never live in the Nix store (world-readable). The agent's SSH private
-#  key, its env file (CLAUDE_CODE_OAUTH_TOKEN, GH_TOKEN), its kubeconfig and the
-#  bot's git identity are rendered from the `paseo-agent` 1Password vault by
-#  op-secrets (darwin/op-secrets.nix) at every `make switch`; the templates in
-#  ./paseo-agent/*.tpl hold only op:// references. The Hub admin/enroll keys
-#  and the atni (Hetzner VM) read-only token live in a second vault,
-#  `paseo-agent-admin`, that the Mac's service account can't read; only the
-#  `paseo-agent-setup` script (./paseo-agent/setup.sh) uses them. The Hub
-#  dispatch key lives in the cluster's vault `vega` (External Secrets syncs it
-#  to Secret paseo/paseo-hub-api-key); the service account can't read that
-#  either. Rotation = change the value in 1Password + `make switch` (for the
-#  dispatch key: `paseo-agent-setup secrets`, or wait for the hourly refresh).
+#  key, its env file (CLAUDE_CODE_OAUTH_TOKEN), its kubeconfig and the bot's
+#  git identity (github-bot username/email) are rendered from the `paseo-agent`
+#  1Password vault by op-secrets (darwin/op-secrets.nix) at every `make
+#  switch`; the templates in ./paseo-agent/*.tpl hold only op:// references.
+#
+#  No GitHub secret is stored anywhere. git and gh get 1-hour, single-repo
+#  tokens from Octo STS (octo-sts.dev) through ./paseo-agent/sereno-token.sh:
+#  it creates a 10-minute token for vega's ServiceAccount paseo/sereno (no
+#  rights in the cluster; the agent may create tokens for it only) and
+#  exchanges it. Each repo's .github/chainguard/sereno.sts.yaml limits the
+#  token to contents + pull requests (no workflows, no administration), and
+#  only for k8s-config, nixos-config, ansible and infrastructure. git uses it
+#  as its credential helper; `gh` on the agent's PATH is a wrapper
+#  (./paseo-agent/gh-wrapper.sh) that sets GH_TOKEN per invocation.
+#
+#  The Hub admin/enroll keys and the atni (Hetzner VM) read-only token live in
+#  a second vault, `paseo-agent-admin`, that the Mac's service account can't
+#  read; only the `paseo-agent-setup` script (./paseo-agent/setup.sh) uses
+#  them. The Hub dispatch key lives in the cluster's vault `vega` (External
+#  Secrets syncs it to Secret paseo/paseo-hub-api-key); the service account
+#  can't read that either. Rotation = change the value in 1Password + `make
+#  switch` (for the dispatch key: `paseo-agent-setup secrets`, or wait for the
+#  hourly refresh).
 #
 { config, lib, pkgs, user, ... }:
 
@@ -45,19 +57,41 @@ let
     exec ${paseoBin} daemon run --home ${agentHome}/.paseo
   '';
 
-  # Interactive/one-off setup steps (1Password items, GitHub invites, Hub
+  # Interactive/one-off setup steps (1Password items, GitHub rulesets, Hub
   # enrollment, verification). Uses the Homebrew `op` on PATH, deliberately
   # not pkgs._1password-cli (signed binary with desktop-app unlock). git is
-  # for deploy-trigger's fresh clone of k8s-config.
+  # for deploy-trigger's fresh clone of k8s-config, yq-go for verify's
+  # trust-policy check. gh here is the real gh, run as mattias with his own
+  # login.
   setupScript = pkgs.writeShellApplication {
     name = "paseo-agent-setup";
     runtimeInputs = with pkgs; [
-      gh jq kubectl fluxcd openssh coreutils gnused curl prometheus-alertmanager git
+      gh jq yq-go kubectl fluxcd openssh coreutils gnused curl prometheus-alertmanager git diffutils
     ];
     text = builtins.readFile ./paseo-agent/setup.sh;
   };
 
+  # GitHub tokens from Octo STS for the agent's repos (see the header). Used by
+  # git as a credential helper and by the gh wrapper, by store path; it is not
+  # on the agent's PATH.
+  serenoToken = pkgs.writeShellApplication {
+    name = "sereno-token";
+    runtimeInputs = with pkgs; [ kubectl curl jq coreutils ];
+    text = builtins.readFile ./paseo-agent/sereno-token.sh;
+  };
+
+  # The agent's `gh`: the real one with a per-repo GH_TOKEN from sereno-token.
+  ghWrapper = pkgs.writeShellApplication {
+    name = "gh";
+    runtimeInputs = [ pkgs.git ];
+    text = builtins.replaceStrings
+      [ "@realGh@" "@serenoToken@" ]
+      [ "${pkgs.gh}/bin/gh" "${serenoToken}/bin/sereno-token" ]
+      (builtins.readFile ./paseo-agent/gh-wrapper.sh);
+  };
+
   # Repos the agent works on, cloned into ~/ops at activation (see step 2b).
+  # sereno-token and gh-wrapper.sh carry the same list.
   agentRepos = [ "k8s-config" "nixos-config" "ansible" "infrastructure" ];
 
   # Seed ~/.paseo/config.json if absent, else surgically rewrite ONLY
@@ -206,36 +240,41 @@ in
           echo "paseo-agent: WARNING env changed but restarting system/dev.paseo.agent failed" >&2
         fi
       fi
-      unset PASEO_AGENT_ENV_SUM
+      unset PASEO_AGENT_ENV_SUM PASEO_AGENT_ENV_OK
 
       # --- 2b. Clone the agent's repos (once) ---------------------------------
-      # Needs GH_TOKEN in the rendered env file (op-secrets ran at the start of
-      # postActivation). Run as the agent; the token is read as the agent with
-      # a plain sed, never echoed, and handed to gh via the environment. gh
-      # injects its own credential helper for the clone, so the token never
-      # lands in a URL or .git/config. A repo the bot can't see yet (e.g.
-      # infrastructure before it's invited) warns; a later switch retries.
+      # As the agent, with sereno-token as git's only credential helper, given
+      # on the command line so this works before home-manager's gitconfig
+      # exists. sereno-token needs the agent's kubeconfig (rendered by
+      # op-secrets at the start of postActivation); it's agent-controlled, so
+      # it's checked as the agent, as a regular non-symlink file, with a
+      # timeout. GIT_TERMINAL_PROMPT=0: with use_pty, a failed helper would
+      # otherwise make git prompt on this terminal. A repo that can't be
+      # cloned yet warns; a later switch retries.
       sudo -u ${agentUser} /bin/mkdir -p "${agentHome}/ops/worktrees"
-      PASEO_AGENT_GH_TOKEN=""
-      if [ -n "$PASEO_AGENT_ENV_OK" ]; then
-        PASEO_AGENT_GH_TOKEN="$(${pkgs.coreutils}/bin/timeout 10 sudo -u ${agentUser} ${pkgs.gnused}/bin/sed -n 's/^GH_TOKEN=//p' ${envFile} 2>/dev/null || true)"
+      PASEO_AGENT_KUBE_OK=""
+      if ${pkgs.coreutils}/bin/timeout 10 sudo -u ${agentUser} \
+           /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ]' sh ${agentHome}/.kube/config; then
+        PASEO_AGENT_KUBE_OK=1
       fi
-      if [ -z "$PASEO_AGENT_GH_TOKEN" ]; then
-        echo "paseo-agent: no GH_TOKEN in a regular ${envFile} yet; skipping repo clones"
+      if [ -z "$PASEO_AGENT_KUBE_OK" ]; then
+        echo "paseo-agent: no kubeconfig yet (paseo-agent-setup kubeconfig); skipping repo clones"
       else
         for repo in ${lib.concatStringsSep " " agentRepos}; do
           if [ -d "${agentHome}/ops/$repo/.git" ]; then continue; fi
-          if GH_TOKEN="$PASEO_AGENT_GH_TOKEN" ${pkgs.coreutils}/bin/timeout 300 \
-               sudo --preserve-env=GH_TOKEN -u ${agentUser} -H \
-               /usr/bin/env PATH="${pkgs.git}/bin:/usr/bin:/bin" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
-               ${pkgs.gh}/bin/gh repo clone "MattiasGees/$repo" "${agentHome}/ops/$repo" </dev/null; then
+          if ${pkgs.coreutils}/bin/timeout 300 sudo -u ${agentUser} -H \
+               /usr/bin/env PATH="${pkgs.git}/bin:/usr/bin:/bin" GIT_TERMINAL_PROMPT=0 \
+               ${pkgs.git}/bin/git -c credential.helper= \
+                 -c 'credential.helper=!${serenoToken}/bin/sereno-token git-credential' \
+                 -c credential.useHttpPath=true \
+                 clone "https://github.com/MattiasGees/$repo" "${agentHome}/ops/$repo" </dev/null; then
             echo "paseo-agent: cloned MattiasGees/$repo into ${agentHome}/ops/$repo"
           else
-            echo "paseo-agent: WARNING could not clone MattiasGees/$repo (bot not invited yet?); a later switch retries" >&2
+            echo "paseo-agent: WARNING could not clone MattiasGees/$repo (Octo STS app installed on the repo and its .github/chainguard/sereno.sts.yaml merged?); a later switch retries" >&2
           fi
         done
       fi
-      unset PASEO_AGENT_GH_TOKEN PASEO_AGENT_ENV_OK
+      unset PASEO_AGENT_KUBE_OK
 
       # Make the admin home private to mattias (hides kubeconfig / ssh keys from
       # the new unprivileged user).
@@ -246,7 +285,7 @@ in
     # The daemon reads daemon.listen from ${agentHome}/.paseo/config.json (seeded
     # above). The bundled binary comes from the Paseo.app cask in
     # darwin/configuration.nix. The command is a wrapper that first loads the
-    # op-secrets-rendered env file (CLAUDE_CODE_OAUTH_TOKEN, GH_TOKEN).
+    # op-secrets-rendered env file (CLAUDE_CODE_OAUTH_TOKEN).
     launchd.daemons.paseo-agent = {
       serviceConfig = {
         Label = "dev.paseo.agent";
@@ -283,31 +322,36 @@ in
       home.homeDirectory = agentHome;
 
       # Read-only investigation toolkit. prometheus.cli provides promtool.
+      # `gh` is the Octo STS wrapper (ghWrapper); the real gh is deliberately
+      # not on the agent's PATH.
       home.packages = with pkgs; [
-        kubectl gh git jq yq-go curl kustomize prometheus.cli ansible python3
+        kubectl ghWrapper git jq yq-go curl kustomize prometheus.cli ansible python3
       ];
 
       # Bot git identity: user.name/user.email live in ~/.config/git/identity,
       # rendered from 1Password (github-bot/username, github-bot/email) by
       # op-secrets, so nothing identifying sits in the world-readable store.
-      # GitHub HTTPS auth goes through gh, which reads GH_TOKEN from the
-      # environment (the daemon and interactive shells load ~/.paseo/env). The
-      # empty helper first resets any inherited helper, as `gh auth setup-git`
-      # does.
+      # GitHub HTTPS auth: sereno-token answers git's credential requests with
+      # a 1-hour Octo STS token for that one repo (useHttpPath sends the repo
+      # path); it stays silent for any other repo or host. The empty helper
+      # first resets any inherited helper.
       programs.git = {
         enable = true;
         settings = {
           init.defaultBranch = "main";
-          credential."https://github.com".helper = [
-            ""
-            "!${pkgs.gh}/bin/gh auth git-credential"
-          ];
+          credential."https://github.com" = {
+            helper = [
+              ""
+              "!${serenoToken}/bin/sereno-token git-credential"
+            ];
+            useHttpPath = true;
+          };
         };
         includes = [ { path = "${agentHome}/.config/git/identity"; } ];
       };
 
       # Interactive shells (`sudo -iu paseo-agent`) load the same env file as
-      # the daemon, so gh/claude work when testing by hand.
+      # the daemon, so claude works when testing by hand.
       programs.zsh = {
         enable = true;
         initContent = ''
@@ -417,16 +461,19 @@ in
             # `git -c <cfg>=<exec>` for arbitrary exec. NOT a boundary: the agent
             # must still push its own agent/<name> branch (plain `git push` is
             # allowed) so `gh pr create` can open the PR. A refspec like
-            # `git push origin HEAD:main` evades these prefixes — remote branch
-            # protection (deferred) is the real control.
+            # `git push origin HEAD:main` evades these prefixes — the
+            # protect-<branch> ruleset on each repo (paseo-agent-setup github)
+            # is the real control.
             "Bash(git -c:*)"
             "Bash(git push origin main:*)"
             "Bash(git push origin master:*)"
             "Bash(git push origin mattias:*)"
             "Bash(git push --force:*)"
             "Bash(git push -f:*)"
-            # No privileged / state-changing gh.
+            # No privileged / state-changing gh. The agent never approves or
+            # merges anything.
             "Bash(gh pr merge:*)"
+            "Bash(gh pr review:*)"
             "Bash(gh api:*)"
             "Bash(gh repo:*)"
             "Bash(gh gist:*)"
@@ -438,6 +485,13 @@ in
             "Bash(terraform destroy:*)"
             "Bash(terraform import:*)"
             "Bash(terraform state:*)"
+            # GitHub tokens only through git and gh: no minting them by hand.
+            # A speed bump like the rest (a copy of the commands evades it);
+            # the real limit is each repo's .github/chainguard/sereno.sts.yaml
+            # and the agent's token-only RBAC on vega.
+            "Bash(kubectl create token:*)"
+            "Bash(sereno-token:*)"
+            "Bash(${serenoToken}/bin/sereno-token:*)"
             # The Paseo CLI and both daemon ports are off-limits.
             "Bash(paseo:*)"
             "Bash(curl http://localhost:6767:*)"
