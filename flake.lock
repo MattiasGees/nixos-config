@@ -38,16 +38,16 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1796301152,
-        "narHash": "sha256-tekbyopQ4F+7OTS9G4XTpeyY3kqM7b39G8TeKBqDNxc=",
-        "ref": "refs/tags/v0.9.0",
-        "rev": "edcb1dbe5b716fc5c794b91fbeff5021258f9726",
-        "revCount": 225,
+        "lastModified": 1797963868,
+        "narHash": "sha256-mk3X3eDmHNgcfpqLA+gIUvFvTBQZNCCfPwxjUdAyrR0=",
+        "ref": "refs/tags/v0.9.1",
+        "rev": "773f5d5d29ab53f55f18b2fbb2346efc167564e1",
+        "revCount": 227,
         "type": "git",
         "url": "ssh://git@github.com/MattiasGees/conductor"
       },
       "original": {
-        "ref": "refs/tags/v0.9.0",
+        "ref": "refs/tags/v0.9.1",
         "type": "git",
         "url": "ssh://git@github.com/MattiasGees/conductor"
       }
