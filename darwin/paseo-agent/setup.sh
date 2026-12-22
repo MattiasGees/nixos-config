@@ -17,10 +17,10 @@
 # 1Password contract — three vaults:
 #   vault paseo-agent (the Mac's service account reads ONLY this; exactly what
 #   darwin/paseo-agent/*.tpl renders):
-#     ssh-key     private_key             -> ~/.ssh/id_ed25519
-#     github-bot  username, email, token  -> git identity + GH_TOKEN
-#     claude      oauth_token             -> CLAUDE_CODE_OAUTH_TOKEN
-#     kubeconfig  kubeconfig              -> ~/.kube/config
+#     ssh-key     private_key      -> ~/.ssh/id_ed25519
+#     github-bot  username, email  -> git identity (the commits' author)
+#     claude      oauth_token      -> CLAUDE_CODE_OAUTH_TOKEN
+#     kubeconfig  kubeconfig       -> ~/.kube/config
 #   vault paseo-agent-admin (script only; the service account has NO access):
 #     hub                 admin_key (configuration:install + :validate; mattias only),
 #                         enroll_key (daemons:enroll only; the agent sees it once)
@@ -30,6 +30,12 @@
 #   has NO access — this script only writes to it, as mattias):
 #     paseo-hub-api-key   Secure Note, notesPlain = the Hub dispatch key
 #                         (runs:dispatch only) -> Secret paseo/paseo-hub-api-key
+#
+# GitHub: no token is stored anywhere. The agent gets 1-hour, single-repo
+# tokens from Octo STS (sereno-token in darwin/paseo-agent.nix), bounded by
+# each repo's .github/chainguard/sereno.sts.yaml on its default branch. The
+# bot account (github-bot/username) needs no repo access; `github` sets up
+# the repos' rulesets, as mattias with his own gh login.
 
 umask 077
 
@@ -56,6 +62,14 @@ TS_API_PROXY=https://vega-k8s.orca-lionfish.ts.net
 AM_URL=https://alertmanager.k8s.mattiasgees.be
 TOKEN_FILE=/etc/op/token
 FLEET_HOSTS=(vega polaris pi1 atni seedbox)
+# The agent's repos (sereno-token and the gh wrapper carry the same list).
+GH_REPOS=(k8s-config nixos-config ansible infrastructure)
+# Repository role 5 = admin: Mattias, the only admin on personal repos.
+ADMIN_BYPASS='{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}'
+# What the agent's Octo STS token may do; nothing else.
+STS_ISSUER=https://oidc-vega.s3.amazonaws.com
+STS_SUBJECT=system:serviceaccount:paseo:sereno
+STS_PERMISSIONS='{"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read"}'
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -342,7 +356,6 @@ cmd_init() {
   init_ssh_key "$ssh_key"
   prompt_field "$VAULT" github-bot username STRING "the bot's GitHub login"
   prompt_field "$VAULT" github-bot email STRING "the bot's commit email (its GitHub noreply address is fine)"
-  prompt_field "$VAULT" github-bot token CONCEALED "bot classic PAT, repo scope only, no workflow"
   prompt_field "$VAULT" claude oauth_token CONCEALED "\`claude setup-token\` output (run it as any user, paste the token)"
   if field_set "$VAULT" kubeconfig kubeconfig; then
     skip "$VAULT/kubeconfig/kubeconfig already in 1Password"
@@ -363,94 +376,202 @@ cmd_init() {
 }
 
 # ---------------------------------------------------------------------------
-# github
+# github — as mattias, with his own gh login. The agent's access is Octo STS
+# (no collaborator, no token); this sets up the repo side around it.
 # ---------------------------------------------------------------------------
-ensure_protect_mattias() {
-  local existing
-  existing="$(gh api "repos/$GH_OWNER/nixos-config/rulesets" --paginate \
-    --jq '.[] | select(.name == "protect-mattias") | .id')" ||
-    die "could not list rulesets on $GH_OWNER/nixos-config; not inviting the bot"
-  if [ -n "$existing" ]; then
-    skip "ruleset protect-mattias already exists on $GH_OWNER/nixos-config (id $existing)"
-    return 0
-  fi
-  jq -n '{
-      name: "protect-mattias",
-      target: "branch",
-      enforcement: "active",
-      conditions: {ref_name: {include: ["refs/heads/mattias"], exclude: []}},
-      rules: [
-        {type: "pull_request", parameters: {
-          required_approving_review_count: 1,
-          dismiss_stale_reviews_on_push: false,
-          require_code_owner_review: false,
-          require_last_push_approval: false,
-          required_review_thread_resolution: false}},
-        {type: "deletion"},
-        {type: "non_fast_forward"}
-      ],
-      bypass_actors: [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always"}]
-    }' | gh api -X POST "repos/$GH_OWNER/nixos-config/rulesets" --input - --silent ||
-    die "creating ruleset protect-mattias on $GH_OWNER/nixos-config failed; not inviting the bot"
-  say "created ruleset protect-mattias on $GH_OWNER/nixos-config (refs/heads/mattias: 1 approval, no deletion, no force-push; admins bypass)"
+# default_branch REPO -> its default branch, from the API.
+default_branch() {
+  local b
+  b="$(gh api "repos/$GH_OWNER/$1" --jq .default_branch)" && [ -n "$b" ] ||
+    die "could not read the default branch of $GH_OWNER/$1"
+  printf '%s' "$b"
 }
 
-# Transparency only (accepted risk): private repos on GitHub Free can't have
-# branch protection, so the bot can push to their default branch.
-warn_unprotected() { # REPO
-  local branch n
-  branch="$(gh api "repos/$GH_OWNER/$1" --jq .default_branch 2>/dev/null || true)"
-  [ -n "$branch" ] || branch=main
-  n="$(gh api "repos/$GH_OWNER/$1/rules/branches/$branch" \
-    --jq '[.[] | select(.type == "pull_request")] | length' 2>/dev/null || true)"
-  case $n in '' | *[!0-9]*) n=0 ;; esac
-  if [ "$n" = 0 ]; then
-    printf '%s\n' "WARNING: $1 $branch has no branch protection (GitHub Free) — the bot can push to it directly. Accepted risk; see wiki \"Security recommendations\" #3."
+# protect_ruleset BRANCH -> the protect-BRANCH ruleset we want: changes only
+# through a PR approved by someone other than its author and its last pusher
+# (so a bot can't merge its own PRs), no deletion, no force-push. Admins
+# (Mattias) bypass it.
+protect_ruleset() {
+  jq -n --arg b "$1" --argjson bypass "$ADMIN_BYPASS" '{
+      name: "protect-\($b)",
+      target: "branch",
+      enforcement: "active",
+      conditions: {ref_name: {include: ["refs/heads/\($b)"], exclude: []}},
+      rules: [
+        {type: "deletion"},
+        {type: "non_fast_forward"},
+        {type: "pull_request", parameters: {
+          required_approving_review_count: 1,
+          dismiss_stale_reviews_on_push: true,
+          require_code_owner_review: false,
+          require_last_push_approval: true,
+          required_review_thread_resolution: false}}
+      ],
+      bypass_actors: [$bypass]
+    }'
+}
+
+# jq: the parts of a ruleset protect_ruleset sets, normalised for comparing
+# (GitHub adds parameters of its own to the pull_request rule).
+RULESET_VIEW='{
+    target, enforcement,
+    include: (.conditions.ref_name.include // [] | sort),
+    exclude: (.conditions.ref_name.exclude // [] | sort),
+    rules: ([.rules[]? | {type} + (if .type == "pull_request" then {parameters: (.parameters // {} | {
+        required_approving_review_count, dismiss_stale_reviews_on_push, require_code_owner_review,
+        require_last_push_approval, required_review_thread_resolution})} else {} end)] | sort_by(.type)),
+    bypass_actors: ([.bypass_actors[]? | {actor_id, actor_type, bypass_mode}] | sort_by(.actor_type, .actor_id))
+  }'
+
+# ruleset_id REPO NAME -> the id of the repo's own ruleset called NAME, if any.
+ruleset_id() {
+  local list
+  list="$(gh api "repos/$GH_OWNER/$1/rulesets" --paginate)" ||
+    die "could not list rulesets on $GH_OWNER/$1"
+  jq -r --arg n "$2" '.[] | select(.name == $n and .source_type == "Repository") | .id' <<<"$list" | head -n 1
+}
+
+# ensure_protect REPO BRANCH — create protect-BRANCH, or check the existing
+# one. One that differs is shown and left alone: this never overwrites it.
+ensure_protect() {
+  local repo=$1 branch=$2 name="protect-$2" id want have
+  want="$(protect_ruleset "$branch")"
+  id="$(ruleset_id "$repo" "$name")" || exit 1
+  if [ -z "$id" ]; then
+    printf '%s' "$want" | gh api -X POST "repos/$GH_OWNER/$repo/rulesets" --input - --silent ||
+      die "creating ruleset $name on $GH_OWNER/$repo failed"
+    say "created ruleset $name on $GH_OWNER/$repo (refs/heads/$branch: PR approved by someone other than its author and last pusher; no deletion, no force-push; admins bypass)"
+    return 0
   fi
+  have="$(gh api "repos/$GH_OWNER/$repo/rulesets/$id")" ||
+    die "could not read ruleset $name (id $id) on $GH_OWNER/$repo"
+  if [ "$(jq -S "$RULESET_VIEW" <<<"$have")" = "$(jq -S "$RULESET_VIEW" <<<"$want")" ]; then
+    skip "ruleset $name on $GH_OWNER/$repo is as expected (id $id)"
+    return 0
+  fi
+  say "ruleset $name on $GH_OWNER/$repo (id $id) differs from the expected one:"
+  diff -u --label "current (GitHub)" --label expected \
+    <(jq -S "$RULESET_VIEW" <<<"$have") <(jq -S "$RULESET_VIEW" <<<"$want") | scrub || true
+  die "left $name on $GH_OWNER/$repo unchanged; fix it under Settings > Rules > Rulesets (or delete it to have it recreated), then re-run"
+}
+
+# missing_bypass REPO BRANCH -> "ID<TAB>NAME" for each active branch ruleset
+# whose conditions name BRANCH (refs/heads/BRANCH or ~DEFAULT_BRANCH, taken
+# literally) and that lacks the admin bypass.
+missing_bypass() {
+  local repo=$1 branch=$2 list id rs
+  list="$(gh api "repos/$GH_OWNER/$repo/rulesets" --paginate)" ||
+    die "could not list rulesets on $GH_OWNER/$repo"
+  for id in $(jq -r '.[] | select(.source_type == "Repository") | .id' <<<"$list"); do
+    rs="$(gh api "repos/$GH_OWNER/$repo/rulesets/$id")" ||
+      die "could not read ruleset $id on $GH_OWNER/$repo"
+    jq -r --arg b "$branch" --argjson bypass "$ADMIN_BYPASS" '
+        select(.target == "branch" and .enforcement == "active"
+          and any(.conditions.ref_name.include[]?; . == "refs/heads/\($b)" or . == "~DEFAULT_BRANCH")
+          and (any(.bypass_actors[]?; {actor_id, actor_type, bypass_mode} == $bypass) | not))
+        | "\(.id)\t\(.name)"' <<<"$rs"
+  done
+}
+
+# add_bypass REPO ID — PUT the ruleset back with its own name, target,
+# enforcement, conditions and rules, and the admin bypass added to its bypass
+# actors (replacing any other bypass mode for that role). Then re-read it to
+# confirm only the bypass changed.
+add_bypass() {
+  local repo=$1 id=$2 before after keep='{name, target, enforcement, conditions, rules}'
+  before="$(gh api "repos/$GH_OWNER/$repo/rulesets/$id")" ||
+    die "could not read ruleset $id on $GH_OWNER/$repo"
+  jq --argjson bypass "$ADMIN_BYPASS" '{name, target, enforcement, conditions, rules,
+      bypass_actors: ([.bypass_actors[]?
+        | select((.actor_type == $bypass.actor_type and .actor_id == $bypass.actor_id) | not)
+        | {actor_id, actor_type, bypass_mode}] + [$bypass])}' <<<"$before" |
+    gh api -X PUT "repos/$GH_OWNER/$repo/rulesets/$id" --input - --silent ||
+    die "updating ruleset $id on $GH_OWNER/$repo failed"
+  after="$(gh api "repos/$GH_OWNER/$repo/rulesets/$id")" ||
+    die "could not re-read ruleset $id on $GH_OWNER/$repo"
+  [ "$(jq -S "$keep" <<<"$before")" = "$(jq -S "$keep" <<<"$after")" ] ||
+    die "ruleset $id on $GH_OWNER/$repo changed more than its bypass list — check it under Settings > Rules > Rulesets"
 }
 
 cmd_github() {
-  local repos=(k8s-config nixos-config ansible) private=(k8s-config ansible)
-  while [ $# -gt 0 ]; do
-    case $1 in
-      --infrastructure) repos+=(infrastructure); private+=(infrastructure); shift ;;
-      *) die "github: unknown argument $1" ;;
-    esac
-  done
+  [ $# -eq 0 ] || die "github: unknown argument $1"
   require_op
-  local bot bot_token login r invites id name n=0
-  bot="$(op_get "$VAULT/github-bot/username")"
-  bot_token="$(op_get "$VAULT/github-bot/token")"
-  login="$(GH_TOKEN="$bot_token" gh api /user --jq .login)" ||
-    die "GitHub rejected github-bot/token"
-  [ "$login" = "$bot" ] || die "github-bot/token belongs to '$login', not '$bot'"
+  load_items "$VAULT"
+  local r branch id name bot logins missing pending=() found=() line
+  local -A branches=()
 
-  # Protect nixos-config's mattias branch BEFORE the bot gets push access.
-  ensure_protect_mattias
+  # 1. protect-<default branch> on every repo.
+  for r in "${GH_REPOS[@]}"; do
+    branch="$(default_branch "$r")" || exit 1
+    branches[$r]=$branch
+    ensure_protect "$r" "$branch"
+  done
 
-  for r in "${repos[@]}"; do
-    if gh api "repos/$GH_OWNER/$r/collaborators/$bot" --silent >/dev/null 2>&1; then
-      skip "$bot is already a collaborator on $GH_OWNER/$r"
+  # 2. Mattias bypasses every ruleset on the default branches (e.g. the
+  # required status checks), so he can still push or merge without waiting.
+  for r in "${GH_REPOS[@]}"; do
+    missing="$(missing_bypass "$r" "${branches[$r]}")" || exit 1
+    while IFS=$'\t' read -r id name; do
+      [ -n "$id" ] || continue
+      pending+=("$r $id $name")
+    done <<<"$missing"
+  done
+  if [ "${#pending[@]}" -eq 0 ]; then
+    skip "every active ruleset on the default branches already lets admins bypass it"
+  else
+    say "these active rulesets on the default branches have no admin bypass:"
+    for line in "${pending[@]}"; do
+      read -r r id name <<<"$line"
+      printf '    %s: %s (id %s) on %s\n' "$GH_OWNER/$r" "$(clean "$name")" "$id" "${branches[$r]}"
+    done
+    if yes_no "Add the admin bypass (repository admin role, always) to them, changing nothing else?"; then
+      for line in "${pending[@]}"; do
+        read -r r id name <<<"$line"
+        add_bypass "$r" "$id"
+        say "added the admin bypass to $(clean "$name") (id $id) on $GH_OWNER/$r"
+      done
     else
-      gh api -X PUT "repos/$GH_OWNER/$r/collaborators/$bot" -f permission=push --silent
-      say "invited $bot to $GH_OWNER/$r (push)"
+      skip "left those rulesets unchanged"
     fi
-  done
+  fi
 
-  invites="$(GH_TOKEN="$bot_token" gh api /user/repository_invitations --paginate \
-    --jq ".[] | select(.repository.full_name | startswith(\"$GH_OWNER/\")) | \"\(.id) \(.repository.full_name)\"")"
-  while read -r id name; do
-    [ -n "$id" ] || continue
-    GH_TOKEN="$bot_token" gh api -X PATCH "/user/repository_invitations/$id" --silent
-    say "accepted the invitation to $name as $bot"
-    n=$((n + 1))
-  done <<<"$invites"
-  [ "$n" -gt 0 ] || skip "no pending $GH_OWNER/* invitations for $bot"
-  bot_token=""
+  # 3. The bot account needs no repo access any more.
+  bot="$(op read --no-newline "op://$VAULT/github-bot/username" 2>/dev/null || true)"
+  if [ -z "$bot" ]; then
+    skip "no $VAULT/github-bot/username in 1Password; not checking collaborators"
+  elif ! [[ $bot =~ ^[A-Za-z0-9-]+$ ]]; then
+    die "$VAULT/github-bot/username is not a GitHub login"
+  else
+    for r in "${GH_REPOS[@]}"; do
+      logins="$(gh api "repos/$GH_OWNER/$r/collaborators" --paginate --jq '.[].login')" ||
+        die "could not list collaborators on $GH_OWNER/$r"
+      if grep -Fxqi -- "$bot" <<<"$logins"; then found+=("$r"); fi
+    done
+    if [ "${#found[@]}" -eq 0 ]; then
+      skip "$bot is not a collaborator on any of ${GH_REPOS[*]}"
+    else
+      say "$bot is a collaborator on: ${found[*]}. With Octo STS it doesn't need access (its commits only carry its name)."
+      if yes_no "Remove $bot from ${found[*]}?"; then
+        for r in "${found[@]}"; do
+          gh api -X DELETE "repos/$GH_OWNER/$r/collaborators/$bot" --silent ||
+            die "removing $bot from $GH_OWNER/$r failed"
+          say "removed $bot from $GH_OWNER/$r"
+        done
+      else
+        skip "left $bot's access as is"
+      fi
+    fi
+    say "if you created a personal access token for $bot, delete it: log in as the bot -> Settings -> Developer settings"
+  fi
+  if field_set "$VAULT" github-bot token; then
+    say "1Password $VAULT/github-bot still has a token field; nothing uses it any more, delete it"
+  fi
 
-  for r in "${private[@]}"; do
-    warn_unprotected "$r"
-  done
+  # 4. Octo STS itself.
+  say "install the Octo STS GitHub App on ${GH_REPOS[*]} only (not \"All repositories\"):"
+  say "    https://github.com/apps/octo-sts/installations/new"
+  say "it issues tokens only once each repo's .github/chainguard/sereno.sts.yaml is on its default branch"
+  say "(merge those PRs); test it with 'paseo-agent-setup verify' once the agent's kubeconfig exists"
 }
 
 # ---------------------------------------------------------------------------
@@ -694,8 +815,29 @@ record() { # PASS|FAIL|SKIP DESCRIPTION (SKIP doesn't count as a failure)
   fi
 }
 
+# can_i_row WANT LABEL CMD... — PASS if CMD (a `kubectl auth can-i`) answers
+# WANT. The answer may come from the agent's side, so it's cleaned.
+can_i_row() {
+  local want=$1 label=$2 out
+  shift 2
+  out="$("$@" 2>/dev/null </dev/null || true)"
+  case $want:$out in
+    yes:yes | no:no | no:"no "*) record PASS "$label = $want" ;;
+    *) record FAIL "$label = '$(clean "${out:-error}")' (want $want)" ;;
+  esac
+}
+
+# err_line FILE -> the sereno-token error line in FILE if there is one, else
+# its last non-blank line; cleaned (agent-side output).
+err_line() {
+  local l
+  l="$(grep -m 1 'sereno-token:' "$1" 2>/dev/null || true)"
+  [ -n "$l" ] || l="$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 || true)"
+  clean "${l:-no output}"
+}
+
 cmd_verify() {
-  local kubectl_bin ssh_bin timeout_bin mode out err rc h kcfg
+  local kubectl_bin ssh_bin timeout_bin mode out err rc h kcfg r branch id have missing policy json files bot logins
   kubectl_bin="$(bin kubectl)"
   ssh_bin="$(bin ssh)"
   timeout_bin="$(bin timeout)"
@@ -761,6 +903,23 @@ cmd_verify() {
     *) record FAIL "agent via $TS_API_PROXY: unexpected answer '$(clean "$out")'" ;;
   esac
 
+  # The one write the agent has on vega: creating tokens for paseo/sereno
+  # (for Octo STS), and for no other ServiceAccount. A name plus
+  # --subresource is the form that asks about one named subresource
+  # (resource=serviceaccounts, subresource=token, name=sereno);
+  # `serviceaccounts/token` would ask about a ServiceAccount named "token".
+  can_i_row yes "agent: kubectl auth can-i create serviceaccounts/sereno --subresource=token -n paseo" \
+    agent /usr/bin/env "$kcfg" "$kubectl_bin" auth can-i create serviceaccounts/sereno --subresource=token -n paseo
+  can_i_row no "agent: kubectl auth can-i create serviceaccounts/paseo-agent --subresource=token -n paseo" \
+    agent /usr/bin/env "$kcfg" "$kubectl_bin" auth can-i create serviceaccounts/paseo-agent --subresource=token -n paseo
+  can_i_row no "agent: kubectl auth can-i create serviceaccounts --subresource=token -n flux-system" \
+    agent /usr/bin/env "$kcfg" "$kubectl_bin" auth can-i create serviceaccounts --subresource=token -n flux-system
+  # sereno itself has no rights in the cluster (asked as you, impersonating it).
+  can_i_row no "sereno: kubectl auth can-i get pods -A" \
+    kubectl --context "$ADMIN_CONTEXT" auth can-i get pods -A --as=system:serviceaccount:paseo:sereno
+  can_i_row no "sereno: kubectl auth can-i get secrets -n paseo" \
+    kubectl --context "$ADMIN_CONTEXT" auth can-i get secrets -n paseo --as=system:serviceaccount:paseo:sereno
+
   # (d) fleet logins: logs readable, no sudo, no forwarding
   for h in "${FLEET_HOSTS[@]}"; do
     if agent "$ssh_bin" -o ConnectTimeout=10 "$h" journalctl -n 1 -q >/dev/null 2>&1; then
@@ -822,6 +981,117 @@ cmd_verify() {
     record FAIL "launchd system/dev.paseo.agent is not running"
   fi
 
+  # (f) no GitHub token in the agent's env file any more (Octo STS instead).
+  # shellcheck disable=SC2016 # "$1" is for the inner sh
+  out="$(agent "$timeout_bin" 10 /bin/sh -c '
+      if /usr/bin/grep -Eq "^[[:space:]]*(export[[:space:]]+)?(GH_TOKEN|GITHUB_TOKEN)=" "$1"; then echo found
+      elif [ -r "$1" ]; then echo clean
+      else echo missing; fi' sh "$AGENT_HOME/.paseo/env" 2>/dev/null </dev/null || true)"
+  case $out in
+    clean) record PASS "agent: ~/.paseo/env has no GH_TOKEN" ;;
+    found) record FAIL "agent: ~/.paseo/env still sets GH_TOKEN/GITHUB_TOKEN (make switch re-renders it from env.tpl)" ;;
+    missing) record SKIP "agent: ~/.paseo/env is missing (make switch renders it)" ;;
+    *) record FAIL "agent: could not check ~/.paseo/env for GH_TOKEN" ;;
+  esac
+
+  # (g) GitHub through Octo STS, as the agent: the gh wrapper and git's
+  # credential helper both get a token from sereno-token. (nixos-config is
+  # public, so its ls-remote works without one; its gh row still needs one.)
+  for r in "${GH_REPOS[@]}"; do
+    out="$(agent "$timeout_bin" 90 "$AGENT_BIN/gh" api "repos/$GH_OWNER/$r" --jq .full_name \
+      2>"$WORK/gh.err" </dev/null || true)"
+    if [ "$out" = "$GH_OWNER/$r" ]; then
+      record PASS "agent: gh api repos/$GH_OWNER/$r works (Octo STS token)"
+    else
+      record FAIL "agent: gh api repos/$GH_OWNER/$r failed: '$(err_line "$WORK/gh.err")'"
+    fi
+    out="$(agent GIT_TERMINAL_PROMPT=0 "$timeout_bin" 90 "$AGENT_BIN/git" -C "$AGENT_HOME/ops/$r" \
+      ls-remote origin HEAD 2>"$WORK/git.err" </dev/null || true)"
+    if [[ $out =~ ^[0-9a-f]{40}[[:space:]]+HEAD ]]; then
+      record PASS "agent: git ls-remote origin HEAD in ~/ops/$r works"
+    else
+      record FAIL "agent: git ls-remote origin HEAD in ~/ops/$r failed: '$(err_line "$WORK/git.err")'"
+    fi
+  done
+
+  # (h) as you: rulesets and the Octo STS trust policy on each default branch.
+  # Octo STS's GitHub App can grant far more (administration included), so the
+  # policy file is what limits the agent; it's read from the default branch.
+  for r in "${GH_REPOS[@]}"; do
+    branch="$(gh api "repos/$GH_OWNER/$r" --jq .default_branch 2>/dev/null || true)"
+    if [ -z "$branch" ]; then
+      record FAIL "$GH_OWNER/$r: could not read the repo with your gh login"
+      continue
+    fi
+    id="$(ruleset_id "$r" "protect-$branch" 2>/dev/null || true)"
+    if [ -z "$id" ]; then
+      record FAIL "$GH_OWNER/$r: no ruleset protect-$branch (run: paseo-agent-setup github)"
+    elif have="$(gh api "repos/$GH_OWNER/$r/rulesets/$id" 2>/dev/null)" &&
+      [ "$(jq -S "$RULESET_VIEW" <<<"$have")" = "$(protect_ruleset "$branch" | jq -S "$RULESET_VIEW")" ]; then
+      record PASS "$GH_OWNER/$r: protect-$branch is active (PR approved by someone other than its author and last pusher; admins bypass)"
+    else
+      record FAIL "$GH_OWNER/$r: protect-$branch differs from the expected ruleset (paseo-agent-setup github shows how)"
+    fi
+
+    if missing="$(missing_bypass "$r" "$branch" 2>/dev/null)"; then
+      if [ -z "$missing" ]; then
+        record PASS "$GH_OWNER/$r: every active ruleset on $branch has the admin bypass"
+      else
+        record FAIL "$GH_OWNER/$r: no admin bypass on ruleset(s) '$(clean "$(cut -f 2 <<<"$missing")")' (run: paseo-agent-setup github)"
+      fi
+    else
+      record FAIL "$GH_OWNER/$r: could not read its rulesets"
+    fi
+
+    policy="$(gh api "repos/$GH_OWNER/$r/contents/.github/chainguard/sereno.sts.yaml" --jq .content \
+      2>"$WORK/gh.err" | base64 -d 2>/dev/null || true)"
+    json="$(yq -o=json '.' <<<"$policy" 2>/dev/null || true)"
+    if [ -z "$policy" ]; then
+      if grep -q 'HTTP 404' "$WORK/gh.err" 2>/dev/null; then
+        record FAIL "$GH_OWNER/$r: no .github/chainguard/sereno.sts.yaml on $branch (merge the PR that adds it first)"
+      else
+        record FAIL "$GH_OWNER/$r: could not read .github/chainguard/sereno.sts.yaml: '$(err_line "$WORK/gh.err")'"
+      fi
+    elif jq -e --arg iss "$STS_ISSUER" --arg sub "$STS_SUBJECT" --argjson perms "$STS_PERMISSIONS" \
+      '.issuer == $iss and .subject == $sub
+         and ((has("issuer_pattern") or has("subject_pattern")) | not)
+         and .permissions == $perms' <<<"$json" >/dev/null 2>&1; then
+      record PASS "$GH_OWNER/$r: sereno.sts.yaml on $branch grants exactly contents/pull_requests write, checks/statuses read, to $STS_SUBJECT"
+    else
+      record FAIL "$GH_OWNER/$r: sereno.sts.yaml on $branch isn't the expected policy (permissions: '$(clean "$(jq -c '.permissions' <<<"$json" 2>/dev/null || true)")'; issuer/subject must be $STS_ISSUER / $STS_SUBJECT)"
+    fi
+
+    files="$(gh api "repos/$GH_OWNER/$r/contents/.github/chainguard" --jq '.[].name' 2>"$WORK/gh.err" || true)"
+    if [ "$files" = sereno.sts.yaml ]; then
+      record PASS "$GH_OWNER/$r: .github/chainguard/ on $branch holds only sereno.sts.yaml"
+    elif [ -n "$files" ]; then
+      record FAIL "$GH_OWNER/$r: .github/chainguard/ on $branch has other policies: '$(clean "$(grep -vx 'sereno.sts.yaml' <<<"$files" || true)")'"
+    elif grep -q 'HTTP 404' "$WORK/gh.err" 2>/dev/null; then
+      record FAIL "$GH_OWNER/$r: no .github/chainguard/ on $branch (merge the PR that adds it first)"
+    else
+      record FAIL "$GH_OWNER/$r: could not list .github/chainguard/: '$(err_line "$WORK/gh.err")'"
+    fi
+  done
+
+  # (i) the bot account has no repo access (Octo STS doesn't need it).
+  bot=""
+  if command -v op >/dev/null 2>&1; then
+    bot="$(op read --no-newline "op://$VAULT/github-bot/username" 2>/dev/null || true)"
+  fi
+  if [ -z "$bot" ]; then
+    record SKIP "bot collaborators: couldn't read $VAULT/github-bot/username from 1Password (op signed in?)"
+  else
+    for r in "${GH_REPOS[@]}"; do
+      if ! logins="$(gh api "repos/$GH_OWNER/$r/collaborators" --paginate --jq '.[].login' 2>/dev/null)"; then
+        record FAIL "$GH_OWNER/$r: could not list collaborators"
+      elif grep -Fxqi -- "$bot" <<<"$logins"; then
+        record FAIL "$GH_OWNER/$r: the bot $(clean "$bot") is a collaborator (run: paseo-agent-setup github)"
+      else
+        record PASS "$GH_OWNER/$r: the bot $(clean "$bot") is not a collaborator"
+      fi
+    done
+  fi
+
   printf '\n%-4s  %s\n' RES CHECK
   printf '%s\n' "${VERIFY_ROWS[@]}"
   printf '\n'
@@ -851,7 +1121,9 @@ paseo-agent-setup — set up the read-only Paseo investigation agent (run as mat
   init [--ssh-key PATH]      create the paseo-agent + paseo-agent-admin vaults and items and the Hub
                              dispatch key note in vault vega (prompts for missing values), store the
                              agent SSH key, write /etc/op/token for make switch
-  github [--infrastructure]  protect-mattias ruleset on nixos-config, then invite + accept the bot on the repos
+  github                     on k8s-config, nixos-config, ansible, infrastructure: ensure the protect-<default
+                             branch> ruleset, add the admin bypass to the other rulesets on that branch (asks),
+                             offer to remove the old bot collaborator, print the Octo STS install link
   secrets                    atni read-only token -> GitHub secret; force-sync + report the Hub dispatch key's
                              ExternalSecret (1Password vault vega -> Secret paseo/paseo-hub-api-key)
   reconcile                  flux reconcile flux-system, paseo, prometheus-csp, prometheus; list paseo pods
@@ -859,7 +1131,8 @@ paseo-agent-setup — set up the read-only Paseo investigation agent (run as mat
   hub-connect                enroll the agent daemon with the Hub (enroll-only key) and print its daemon slug
   deploy-trigger [--yes]     as you: fresh clone of k8s-config@main, show commit + trigger files,
                              paseo hub deploy --dry-run, confirm (y/N; --yes skips), then deploy
-  verify                     PASS/FAIL checks of the agent's read-only posture and its daemon
+  verify                     PASS/FAIL checks of the agent's read-only posture, its daemon, its GitHub access
+                             via Octo STS, and the repos' rulesets and trust policies
   smoke-test                 fire a synthetic PaseoSmokeTest alert at Alertmanager
   help                       show this list
 EOF
