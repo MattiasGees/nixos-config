@@ -21,6 +21,7 @@ Besides the modules below, `lib/mkdarwin.nix` sets `documentation.enable = false
 | `machines/shared.nix` | Nix settings shared with NixOS: trusted users, automatic GC (`--delete-older-than 7d`), `auto-optimise-store`, flakes. |
 | `darwin/configuration.nix` | **The big one.** Homebrew taps/brews/casks, yabai + skhd + jankyborders (keybindings and yabai rules live inline here), `system.defaults` (dock, finder, trackpad, NSGlobalDomain), Touch ID for sudo, activation script (chsh to zsh, reload the yabai scripting addition). |
 | `darwin/paseo.nix` | Rewrites `daemon.listen` in `~/.paseo/config.json` to this Mac's Tailscale IP; leaves the rest of Paseo's runtime-owned file alone. |
+| `darwin/spotlight.nix` | Adds `spotlight.excludedPaths` (`~/Documents/git`, `~/.paseo/worktrees`) to Spotlight's exclusion list in the Data volume's `VolumeConfiguration.plist` and restarts `mds`. Add-only; needs Full Disk Access for the terminal running `darwin-rebuild`, otherwise it warns and skips. |
 
 ## Home-manager (`users/default/home-manager.nix`)
 

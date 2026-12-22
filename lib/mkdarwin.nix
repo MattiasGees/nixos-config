@@ -13,6 +13,7 @@ darwin.lib.darwinSystem {
     ../darwin/op-secrets.nix
     ../darwin/paseo.nix
     ../darwin/paseo-agent.nix
+    ../darwin/spotlight.nix
 
     {
       documentation.enable = false;

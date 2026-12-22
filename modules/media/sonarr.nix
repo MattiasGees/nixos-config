@@ -7,6 +7,11 @@
   services.sonarr = {
     enable = true;
     dataDir = "/srv/fast/appdata/sonarr";
+    # nixpkgs ships Sonarr v5, which is still a beta: on the default "main"
+    # branch Sonarr raises a permanent health warning ("Sonarr v5 is currently
+    # in beta, change the update branch to 'develop'"). The branch only drives
+    # the in-app update check; nixpkgs decides the version either way.
+    settings.update.branch = "develop";
   };
 
   # media = read/write /srv/media (root folder: /srv/media/Series).

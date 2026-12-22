@@ -37,7 +37,7 @@
         # runs a release: pin a tag, and `make update-conductor` moves the pin to
         # the newest one (docs/polaris/conductor.md). No `follows`: conductor
         # builds with its own pinned nixpkgs, as its CI tested it.
-        url = "git+ssh://git@github.com/MattiasGees/conductor?ref=refs/tags/v0.8.1";
+        url = "git+ssh://git@github.com/MattiasGees/conductor?ref=refs/tags/v0.9.1";
       };
 
       # SSH public keys published on GitHub, authorized for login on the Macs
@@ -54,7 +54,7 @@
       # moves it to the newest one. Drop once upstream yabai releases macOS 27
       # fixes.
       yabai-fork = {
-        url = "github:Christian-SC26/yabai/v7.3.5";
+        url = "github:Christian-SC26/yabai/v7.11.1";
         flake = false;
       };
 
@@ -78,7 +78,7 @@
       # like cudaPackages.cuda_compat on x86_64 — they have no x86_64 src and die
       # with "variable $src or $srcs should point to the source" (nixpkgs#458799).
       # Pinning it here prunes them from the closure regardless of how the build is
-      # invoked; without this, ollama-cuda fails to build on polaris.
+      # invoked (this broke ollama-cuda on polaris).
       config = { allowUnfree = true; allowUnsupportedSystem = false; };
       overlays = [
         # Pin these to nixpkgs-unstable. Both inputs currently track
