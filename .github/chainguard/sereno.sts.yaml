@@ -1,13 +1,13 @@
-# Octo STS trust policy for the alert-investigation agent (nixos-config
-# darwin/paseo-agent). It lets the agent push agent/* branches and open PRs here
+# Octo STS trust policy for sereno, the read-only ops agent (nixos-config
+# darwin/sereno.nix). It lets sereno push agent/* branches and open PRs here
 # with 1-hour tokens from octo-sts.dev, so no GitHub token is stored anywhere.
 #
-# The agent proves itself with a 10-minute token for vega's ServiceAccount
-# paseo/sereno. That ServiceAccount has no rights in the cluster, and only the
-# agent's read-only ServiceAccount may create tokens for it (k8s-config
-# config/bases/paseo/agent-rbac.yaml). The audience defaults to octo-sts.dev.
+# sereno proves itself with a 10-minute token for vega's ServiceAccount
+# sereno/sereno-github. That ServiceAccount has no rights in the cluster, and
+# only sereno's read-only ServiceAccount (sereno/sereno) may create tokens for
+# it (k8s-config config/bases/sereno/). The audience defaults to octo-sts.dev.
 #
-# No `workflows` or `administration` permission: the agent can't change CI or
+# No `workflows` or `administration` permission: sereno can't change CI or
 # rulesets. The protect-* ruleset stops it pushing to the default branch: that
 # needs a PR approved by someone other than its author and last pusher.
 #
@@ -15,7 +15,7 @@
 # grant far more than this (including administration), so read any PR that
 # touches .github/chainguard/ carefully.
 issuer: https://oidc-vega.s3.amazonaws.com
-subject: system:serviceaccount:paseo:sereno
+subject: system:serviceaccount:sereno:sereno-github
 permissions:
   contents: write
   pull_requests: write

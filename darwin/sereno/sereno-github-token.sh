@@ -1,18 +1,19 @@
 # shellcheck shell=bash
 #
-# sereno-token — 1-hour GitHub tokens for the paseo-agent from Octo STS
-# (octo-sts.dev), so no GitHub secret is stored anywhere. Packaged by
-# darwin/paseo-agent.nix with writeShellApplication (set -euo pipefail, checked
-# by shellcheck at build; kubectl, curl, jq and coreutils on PATH).
+# sereno-github-token — 1-hour GitHub tokens for sereno, the read-only ops
+# agent, from Octo STS (octo-sts.dev), so no GitHub secret is stored anywhere.
+# Packaged by darwin/sereno.nix with writeShellApplication (set -euo pipefail,
+# checked by shellcheck at build; kubectl, curl, jq and coreutils on PATH).
 #
-#   sereno-token MattiasGees/<repo>                prints a token on stdout
-#   sereno-token git-credential <get|store|erase>  git credential helper
+#   sereno-github-token MattiasGees/<repo>                prints a token on stdout
+#   sereno-github-token git-credential <get|store|erase>  git credential helper
 #
-# How: create a 10-minute token for vega's ServiceAccount paseo/sereno with the
-# agent's own kubeconfig (sereno has no rights in the cluster; the agent may
-# create tokens for it and nothing else), then exchange it at Octo STS for a
-# token scoped to that one repo. The repo's .github/chainguard/sereno.sts.yaml
-# (default branch) decides what the token may do.
+# How: create a 10-minute token for vega's ServiceAccount sereno/sereno-github
+# with sereno's own kubeconfig (sereno-github has no rights in the cluster;
+# sereno's ServiceAccount sereno/sereno may create tokens for it and nothing
+# else), then exchange it at Octo STS for a token scoped to that one repo. The
+# repo's .github/chainguard/sereno.sts.yaml (default branch) decides what the
+# token may do.
 #
 # Neither the JWT nor the GitHub token is ever put on argv (other users can
 # read argv) or printed to stderr: the JWT reaches curl on stdin, the GitHub
@@ -49,7 +50,7 @@ one_line() {
 }
 
 fail() { # REPO REASON
-  printf "sereno-token: couldn't get a GitHub token for %s/%s: %s\n" "$OWNER" "$1" "$2" >&2
+  printf "sereno-github-token: couldn't get a GitHub token for %s/%s: %s\n" "$OWNER" "$1" "$2" >&2
 }
 
 # last_line FILE -> its last non-blank line, cleaned.
@@ -87,7 +88,7 @@ cached() {
 store() {
   local tmp
   if ! { mkdir -p "$CACHE_DIR" && chmod 700 "$CACHE_DIR"; }; then
-    printf 'sereno-token: warning: could not create %s; not caching\n' "$CACHE_DIR" >&2
+    printf 'sereno-github-token: warning: could not create %s; not caching\n' "$CACHE_DIR" >&2
     return 0
   fi
   if tmp="$(mktemp "$CACHE_DIR/.$1.XXXXXX")" &&
@@ -97,7 +98,7 @@ store() {
     return 0
   fi
   rm -f "${tmp:-}"
-  printf 'sereno-token: warning: could not cache the token for %s\n' "$1" >&2
+  printf 'sereno-github-token: warning: could not cache the token for %s\n' "$1" >&2
 }
 
 # fetch REPO -> a fresh token on stdout (and cached), or the error line on
@@ -105,13 +106,13 @@ store() {
 fetch() {
   local repo=$1 jwt body rc=0 msg tok
 
-  # 1. A 10-minute token for paseo/sereno. The JWT stays in this shell.
-  if ! jwt="$(timeout 30 kubectl create token sereno -n paseo --audience octo-sts.dev \
+  # 1. A 10-minute token for sereno/sereno-github. The JWT stays in this shell.
+  if ! jwt="$(timeout 30 kubectl create token sereno-github -n sereno --audience octo-sts.dev \
     --duration 10m --request-timeout=15s 2>"$WORK/kubectl.err" </dev/null)"; then
     msg="$(last_line "$WORK/kubectl.err")"
     case $msg in
       *[Ff]orbidden* | *NotFound* | *"not found"* | *Unauthorized*)
-        fail "$repo" "vega refused to create a token for paseo/sereno${msg:+ ($msg)}" ;;
+        fail "$repo" "vega refused to create a token for sereno/sereno-github${msg:+ ($msg)}" ;;
       *) fail "$repo" "vega unreachable${msg:+ ($msg)}" ;;
     esac
     return 1
@@ -183,8 +184,8 @@ credential() {
 }
 
 usage() {
-  printf 'usage: sereno-token %s/<repo>   (repo: %s)\n' "$OWNER" "${REPOS[*]}" >&2
-  printf '       sereno-token git-credential <get|store|erase>\n' >&2
+  printf 'usage: sereno-github-token %s/<repo>   (repo: %s)\n' "$OWNER" "${REPOS[*]}" >&2
+  printf '       sereno-github-token git-credential <get|store|erase>\n' >&2
 }
 
 main() {
@@ -198,7 +199,7 @@ main() {
   fi
   local repo=${1#"$OWNER"/}
   if [ "$1" != "$OWNER/$repo" ] || ! allowed "$repo"; then
-    printf "sereno-token: couldn't get a GitHub token for %s: not one of the agent's repos (%s/<repo>, repo one of: %s)\n" \
+    printf "sereno-github-token: couldn't get a GitHub token for %s: not one of sereno's repos (%s/<repo>, repo one of: %s)\n" \
       "$(one_line "$1")" "$OWNER" "${REPOS[*]}" >&2
     return 2
   fi

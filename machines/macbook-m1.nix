@@ -5,8 +5,8 @@
     hostName = "mattias-macbook";
   };
 
-  # The read-only Paseo investigation agent lives on this machine only.
-  paseoAgent.enable = true;
+  # sereno, the read-only ops agent, lives on this machine only.
+  sereno.enable = true;
 
     fonts.packages = [
       pkgs.nerd-fonts.jetbrains-mono

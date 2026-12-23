@@ -1,19 +1,19 @@
 # shellcheck shell=bash
 #
-# gh for the paseo-agent: hands the real gh a 1-hour Octo STS token for the
-# repo it is about to act on, and nothing else. Packaged by
-# darwin/paseo-agent.nix as `gh` (writeShellApplication, git on PATH) in place
-# of pkgs.gh, which is not on the agent's PATH; Nix substitutes the two paths.
+# gh for sereno, the read-only ops agent: hands the real gh a 1-hour Octo STS
+# token for the repo it is about to act on, and nothing else. Packaged by
+# darwin/sereno.nix as `gh` (writeShellApplication, git on PATH) in place of
+# pkgs.gh, which is not on sereno's PATH; Nix substitutes the two paths.
 #
 # The repo comes from, in order: -R/--repo (the last one, as gh does); for
 # `gh api`, the first argument naming repos/<owner>/<repo>; GH_REPO; the
 # current directory's `origin` remote. For MattiasGees/<one of the four repos>
-# GH_TOKEN is set for this one invocation (on failure the sereno-token error
-# is shown and gh runs without a token). For anything else, GH_TOKEN and
+# GH_TOKEN is set for this one invocation (on failure the sereno-github-token
+# error is shown and gh runs without a token). For anything else, GH_TOKEN and
 # GITHUB_TOKEN are removed.
 
 real_gh='@realGh@'
-sereno_token='@serenoToken@'
+sereno_github_token='@serenoGithubToken@'
 
 OWNER=MattiasGees
 REPOS=(k8s-config nixos-config ansible infrastructure)
@@ -83,7 +83,7 @@ if [[ $repo == "$OWNER"/* ]]; then
 fi
 
 unset GITHUB_TOKEN
-if [ -n "$ours" ] && tok="$("$sereno_token" "$repo")"; then
+if [ -n "$ours" ] && tok="$("$sereno_github_token" "$repo")"; then
   export GH_TOKEN="$tok"
 else
   unset GH_TOKEN

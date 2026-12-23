@@ -12,7 +12,7 @@ darwin.lib.darwinSystem {
     ../darwin/configuration.nix
     ../darwin/op-secrets.nix
     ../darwin/paseo.nix
-    ../darwin/paseo-agent.nix
+    ../darwin/sereno.nix
     ../darwin/spotlight.nix
 
     {
