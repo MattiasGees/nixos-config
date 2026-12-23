@@ -5,6 +5,9 @@
     hostName = "mattias-macbook";
   };
 
+  # sereno, the read-only ops agent, lives on this machine only.
+  sereno.enable = true;
+
     fonts.packages = [
       pkgs.nerd-fonts.jetbrains-mono
       pkgs.nerd-fonts.iosevka

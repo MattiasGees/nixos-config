@@ -1,0 +1,23 @@
+# Octo STS trust policy for sereno, the read-only ops agent (nixos-config
+# darwin/sereno.nix). It lets sereno push agent/* branches and open PRs here
+# with 1-hour tokens from octo-sts.dev, so no GitHub token is stored anywhere.
+#
+# sereno proves itself with a 10-minute token for vega's ServiceAccount
+# sereno/sereno-github. That ServiceAccount has no rights in the cluster, and
+# only sereno's read-only ServiceAccount (sereno/sereno) may create tokens for
+# it (k8s-config config/bases/sereno/). The audience defaults to octo-sts.dev.
+#
+# No `workflows` or `administration` permission: sereno can't change CI or
+# rulesets. The protect-* ruleset stops it pushing to the default branch: that
+# needs a PR approved by someone other than its author and last pusher.
+#
+# Octo STS reads this file from the default branch only. Its GitHub App can
+# grant far more than this (including administration), so read any PR that
+# touches .github/chainguard/ carefully.
+issuer: https://oidc-vega.s3.amazonaws.com
+subject: system:serviceaccount:sereno:sereno-github
+permissions:
+  contents: write
+  pull_requests: write
+  checks: read
+  statuses: read
