@@ -54,7 +54,7 @@
       # moves it to the newest one. Drop once upstream yabai releases macOS 27
       # fixes.
       yabai-fork = {
-        url = "github:Christian-SC26/yabai/v7.11.1";
+        url = "github:Christian-SC26/yabai/v7.14.0";
         flake = false;
       };
 
