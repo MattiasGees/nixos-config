@@ -2,7 +2,14 @@
 # keeping on the redundant NVMe mirror), library access via the shared
 # `media` group. No openFirewall — localhost only, Caddy is the only ingress
 # (port 8989).
-{ pkgs, lib, ... }:
+{ config, pkgs, lib, ... }:
+let
+  # See the script's docstring: imports downloads Sonarr blocks only because
+  # the release matched the series by ID, not by title.
+  idMatchImport = pkgs.writers.writePython3 "sonarr-id-match-import" {
+    flakeIgnore = [ "E501" ];
+  } (builtins.readFile ./sonarr-id-match-import.py);
+in
 {
   services.sonarr = {
     enable = true;
@@ -30,4 +37,35 @@
   systemd.services.sonarr.serviceConfig.ExecStartPre = lib.mkBefore [
     "+${pkgs.coreutils}/bin/install -d -o sonarr -g sonarr -m 0700 /srv/fast/appdata/sonarr"
   ];
+
+  # Sonarr has no per-series title aliases (only its central scene mappings),
+  # so a show whose releases carry a different title than TheTVDB's, like the
+  # 2026 "Harry Potter" ("Harry.Potter.and.the.Philosophers.Stone.S01E01..."),
+  # gets grabbed but every episode waits in the queue for a Manual Import.
+  # Every 5 minutes, do that Manual Import for files Sonarr maps cleanly.
+  # Reads the API key from Sonarr's own config.xml, like exportarr
+  # (server/monitoring.nix). DRY_RUN=1 only logs what it would import.
+  systemd.services.sonarr-id-match-import = {
+    description = "Import Sonarr downloads blocked as matched to the series by ID";
+    after = [ "sonarr.service" ];
+    environment = {
+      SONARR_URL = "http://127.0.0.1:${toString config.services.sonarr.settings.server.port}";
+      CONFIG = "%d/config.xml";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = idMatchImport;
+      DynamicUser = true;
+      LoadCredential = "config.xml:${config.services.sonarr.dataDir}/config.xml";
+      ProtectHome = true;
+      PrivateDevices = true;
+      RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
+      IPAddressDeny = "any";
+      IPAddressAllow = "localhost";
+    };
+  };
+  systemd.timers.sonarr-id-match-import = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnCalendar = "*:0/5";
+  };
 }
