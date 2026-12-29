@@ -47,7 +47,7 @@ jobs:
       # PRs opened with the default GITHUB_TOKEN don't trigger checks.yml, so use
       # a fine-grained token (Contents and Pull requests: read/write on this repo
       # only). Until that secret exists, the PR opens without checks.
-      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+      - uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8.1.5
         with:
           token: ${{ secrets.FLAKE_UPDATE_PR_TOKEN || github.token }}
           branch: automation/flake-update
