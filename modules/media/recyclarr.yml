@@ -6,9 +6,10 @@
 #
 # Profiles are imported straight from TRaSH by trash_id — recyclarr pulls the full
 # profile (qualities, quality groups, score set, and its custom formats + scores).
-# The two 1080p profiles share one trash_id (both need an explicit `name:`, or
+# The three 1080p profiles share one trash_id (each needs an explicit `name:`, or
 # recyclarr silently skips the instance), so you can pick per series between
-# h264-first (WEB-1080p) and size-first x265 (WEB-1080p x265).
+# h264-first (WEB-1080p), size-first x265 (WEB-1080p x265) and size-first x265
+# that keeps the first release it grabs (WEB-1080p x265 (no upgrades)).
 sonarr:
   main:
     base_url: http://localhost:8989
@@ -26,14 +27,22 @@ sonarr:
       # required because the next profile reuses the same trash_id.
       - trash_id: 72dae194fc92bf828f32cde7744e51a1
         name: WEB-1080p
-      # Same TRaSH base, size-first — the x265 (HD) boost below applies to THIS one.
+      # Same TRaSH base, size-first — the x265 (HD) boost below applies to THIS one
+      # and to its no-upgrades copy.
       - trash_id: 72dae194fc92bf828f32cde7744e51a1
         name: WEB-1080p x265
+      # Copy of WEB-1080p x265 that never upgrades: the first accepted release
+      # stays, no quality or custom-format-score upgrades. Propers/repacks can
+      # still replace a file (Sonarr: Media Management > Propers and Repacks).
+      - trash_id: 72dae194fc92bf828f32cde7744e51a1
+        name: WEB-1080p x265 (no upgrades)
+        upgrade:
+          allowed: false
       # WEB-2160p (Combined): prefer 4K, fall back to 1080p.
       - trash_id: c4cadd6b35b95f62c3d47a408e53e2f7
 
     custom_formats:
-      # Size-first x265 on the "WEB-1080p x265" profile ONLY: flip x265 (HD) from
+      # Size-first x265 on the two "WEB-1080p x265" profiles ONLY: flip x265 (HD) from
       # TRaSH's default -10000 to +2000 so any non-junk x265 beats even a top-tier
       # h264 group (e.g. NTb ~+1775). The plain "WEB-1080p" keeps TRaSH defaults
       # (x265 stays -10000 => h264-first), so you choose per series.
@@ -41,6 +50,8 @@ sonarr:
           - 47435ece6b99a0b477caf360e79ba0bb # x265 (HD)
         assign_scores_to:
           - name: WEB-1080p x265
+            score: 2000
+          - name: WEB-1080p x265 (no upgrades)
             score: 2000
 
 # Radarr (movies) — same idea: a default HD profile (h264-first), an x265-favoured
