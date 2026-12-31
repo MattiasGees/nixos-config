@@ -381,6 +381,7 @@ A new public service = one `ingress` line plus one `tunnel route dns`.
 | Other tailnet apps | `{sonarr,radarr,prowlarr,bazarr,immich,chat,pihole,files}.polaris.mattiasgees.be` — ports in `modules/media/caddy.nix` |
 | App config | `/srv/fast/appdata/<app>` (fast NVMe mirror) |
 | Media roots | `/srv/media/{Series,Movies,Downloads}` (`media` group, setgid) |
+| Subtitle sync | Bazarr sends every subtitle it downloads to LAPSE, a Docker container on `127.0.0.1:8082` with read-only media (`modules/media/lapse.nix`, which overrides Bazarr's Audio Synchronization settings). To turn it off, set `use_subsync = false`: deleting the line isn't enough, because Bazarr copies Nix values into its `config.yaml` |
 
 See also: [updating.md](updating.md) (flake/Caddy/kernel updates),
 [bios-checklist.md](bios-checklist.md), and the backup runbooks
