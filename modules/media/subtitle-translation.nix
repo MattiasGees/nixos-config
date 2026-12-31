@@ -42,8 +42,8 @@ in
   };
   systemd.services.llama-cpp.serviceConfig.Nice = 5;
 
-  # Nix owns only these Bazarr settings (they override its web UI); all others
-  # live in Bazarr's own config and database. Bazarr copies them into its
+  # These override Bazarr's web UI, like the ones in bazarr.nix and lapse.nix; all
+  # others live in Bazarr's own config and database. Bazarr copies them into its
   # config.yaml at startup, so removing one here doesn't undo it: to turn the
   # fallback off, set translate_fallback_enabled = false.
   services.bazarr.settings = {
