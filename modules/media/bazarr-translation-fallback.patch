@@ -1,0 +1,139 @@
+Backport to Bazarr 1.6.3 of two translation fallback fixes, both in 1.6.4:
+
+- https://github.com/morpheus65535/bazarr/pull/3823
+  The fallback translated Portuguese (Brazil) to pt instead of pb: it saved
+  .pt-PT.srt, never satisfied the profile, and translated again every search.
+- https://github.com/morpheus65535/bazarr/pull/3824
+  The upgrade job ran the fallback, so it retranslated every 12h and could
+  delete the subtitle it was upgrading.
+
+Only the sports (Sportarr) context lines differ from upstream; 1.6.3 has none.
+
+diff --git a/bazarr/subtitles/download.py b/bazarr/subtitles/download.py
+index 2daf3d9..a34e2a4 100644
+--- a/bazarr/subtitles/download.py
++++ b/bazarr/subtitles/download.py
+@@ -17,6 +17,7 @@ from app.jobs_queue import jobs_queue
+ from constants import HI_EXCLUDED
+ from utilities.path_mappings import path_mappings
+ from utilities.helper import get_target_folder, force_unicode
++from languages.custom_lang import CustomLanguage
+ from languages.get_languages import alpha3_from_alpha2, alpha2_from_alpha3
+ from subtitles.serialization import parse_missing_subtitles, missing_subtitle_to_language_tuple
+ 
+@@ -107,6 +108,19 @@ def _extract_and_translate_embedded_fallback(subtitles_id, video_path, from_lang
+                                       job_id=job_id)
+ 
+ 
++def _profile_code2(language: Language) -> str:
++    """Return the code2 of a language as profiles, the translator and the HI/forced lookup use it.
++
++    A custom language returns its own code (pb, zt or ea). Any other language returns the alpha2 of its alpha3.
++    ``alpha2_from_alpha3`` alone would turn Portuguese (Brazil) into pt.
++
++    :param language: The subzero Language object to convert.
++    :return: The two-letter code used in profiles.
++    """
++    custom = CustomLanguage.from_value(language.basename, "language")
++    return custom.alpha2 if custom else alpha2_from_alpha3(language.alpha3)
++
++
+ @update_pools
+ def generate_subtitles(path, languages, audio_language, sceneName, title, media_type, profile_id,
+                        forced_minimum_score=None, is_upgrade=False, check_if_still_required=False,
+@@ -169,10 +183,10 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                         attempted_languages.add(language_items_by_object[language])
+ 
+                     # resolve per-language hearing_impaired mode from profile
+-                    lang_alpha2 = alpha2_from_alpha3(language.alpha3)
++                    profile_code2 = _profile_code2(language)
+                     hi_mode = "don't prefer"
+                     for item in profile['items']:
+-                        if item['language'] == lang_alpha2 \
++                        if item['language'] == profile_code2 \
+                                 and item['forced'] == ("True" if language.forced else "False") \
+                                 and (item['hi'] == "True") == bool(language.hi):
+                             if item['hi'] == "True":
+@@ -181,6 +195,9 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                 hi_mode = "force non-HI"
+                             break
+ 
++                    # the translation fallback targets the profile language itself (pb, not pt)
++                    fallback_to_lang = _profile_code2(language)
++
+                     try:
+                         downloaded_subtitles = None
+ 
+@@ -212,9 +229,12 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                                                            use_original_format=original_format in (1, "1", "True", True),
+                                                                            fallback_allowed=fallback_allowed)
+ 
+-                        if (not (downloaded_subtitles and any(downloaded_subtitles.values())) and
++                        # An upgrade only looks for a better provider subtitle. A translation is never an upgrade of
++                        # the existing subtitle, so the fallback is not used.
++                        if (not is_upgrade and
++                                not (downloaded_subtitles and any(downloaded_subtitles.values())) and
+                                 settings.translator.translate_fallback_enabled and
+-                                lang_alpha2 != settings.translator.translate_fallback_source_language):
++                                fallback_to_lang != settings.translator.translate_fallback_source_language):
+                             downloaded_subtitles = download_best_subtitles(
+                                 videos={video},
+                                 languages={Language(alpha3_from_alpha2(settings.translator.translate_fallback_source_language))},
+@@ -226,7 +246,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                             if downloaded_subtitles and any(downloaded_subtitles.values()):
+                                 logging.info(f'BAZARR translating fallback subtitle '
+                                              f'{settings.translator.translate_fallback_source_language} to '
+-                                             f'{alpha2_from_alpha3(language.alpha3)}')
++                                             f'{fallback_to_lang}')
+                             else:
+                                 embedded_source = _find_embedded_fallback_source(
+                                     video,
+@@ -238,7 +258,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                             subtitles_id=embedded_source['id'],
+                                             video_path=path,
+                                             from_lang=settings.translator.translate_fallback_source_language,
+-                                            to_lang=alpha2_from_alpha3(language.alpha3),
++                                            to_lang=fallback_to_lang,
+                                             forced=language.forced,
+                                             hi=language.hi,
+                                             media_type='episode' if media_type == 'series' else 'movie',
+@@ -251,7 +271,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                             saved_any = True
+                                             logging.info(f'BAZARR translating embedded fallback subtitle '
+                                                          f'{settings.translator.translate_fallback_source_language} to '
+-                                                         f'{alpha2_from_alpha3(language.alpha3)}')
++                                                         f'{fallback_to_lang}')
+                                     except Exception:
+                                         logging.exception('BAZARR failed translating embedded fallback subtitle')
+                                     # The extractor has already saved and indexed the source file. Do not
+@@ -300,14 +320,16 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                         else:
+                             saved_any = True
+                             # Remove the replaced subtitle only once its replacement is on disk, and never when
+-                            # the upgrade wrote to the same path.
+-                            if is_upgrade and previous_subtitles_to_delete and saved_subtitles:
+-                                _remove_superseded_subtitle(previous_subtitles_to_delete, saved_subtitles,
++                            # the upgrade wrote to the same path. Only a subtitle in the language being upgraded
++                            # replaces it, never one in another language (such as a fallback source).
++                            replacements = [s for s in saved_subtitles if s.language.basename == language.basename]
++                            if is_upgrade and previous_subtitles_to_delete and replacements:
++                                _remove_superseded_subtitle(previous_subtitles_to_delete, replacements,
+                                                             subtitle_formats)
+                             for subtitle in saved_subtitles:
+                                 if (settings.translator.translate_fallback_enabled and
+-                                        lang_alpha2 != settings.translator.translate_fallback_source_language and
+-                                        alpha2_from_alpha3(subtitle.language.alpha3) ==
++                                        fallback_to_lang != settings.translator.translate_fallback_source_language and
++                                        _profile_code2(subtitle.language) ==
+                                         settings.translator.translate_fallback_source_language):
+                                     try:
+                                         fallback_source = subtitle.storage_path
+@@ -315,7 +337,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                             video_path=path,
+                                             source_srt_file=fallback_source,
+                                             from_lang=settings.translator.translate_fallback_source_language,
+-                                            to_lang=alpha2_from_alpha3(language.alpha3),
++                                            to_lang=fallback_to_lang,
+                                             forced=language.forced,
+                                             hi=language.hi,
+                                             media_type='episode' if media_type == 'series' else 'movie',
