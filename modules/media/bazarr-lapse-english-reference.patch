@@ -1,0 +1,165 @@
+When LAPSE isn't sure, sync against the English subtitle or reject the file.
+
+LAPSE often can't match a subtitle to the audio alone, and Bazarr then keeps the
+file as downloaded. Of 88 such files (Grey's Anatomy, 2026-12-31) 76 were 4 to
+15+ seconds off. Against the English .srt next to the video LAPSE was sure about
+45 of the 88, all within a second of the audio afterwards; the other 43 were all
+bad.
+
+So try again against the English file. If that fails too, delete the subtitle and
+put it on Bazarr's blacklist, so that the next search finds another one. English
+subtitles, ones picked by hand and videos without an English .srt are left alone.
+Not in upstream's development branch (checked 2026-12-31).
+
+diff --git a/bazarr/subtitles/processing.py b/bazarr/subtitles/processing.py
+index fa387cf..0a94a5e 100644
+--- a/bazarr/subtitles/processing.py
++++ b/bazarr/subtitles/processing.py
+@@ -185,6 +185,8 @@ def process_subtitle(subtitle, media_type, audio_language, path, max_score, is_u
+                        srt_lang=downloaded_language_code2,
+                        percent_score=percent_score,
+                        callback=_after_sync,
++                       # subtitles picked by hand are never rejected
++                       downloaded_from=None if is_manual else (downloaded_provider, subtitle_id),
+                        **sync_ids)
+     else:
+         _after_sync()
+diff --git a/bazarr/subtitles/sync.py b/bazarr/subtitles/sync.py
+index c6467f3..0baba71 100644
+--- a/bazarr/subtitles/sync.py
++++ b/bazarr/subtitles/sync.py
+@@ -25,7 +25,9 @@ def sync_subtitles(video_path,
+                    callback=None,
+                    quality_min_score=None,
+                    quality_max_offset_seconds=None,
+-                   quality_max_framerate_deviation=None):
++                   quality_max_framerate_deviation=None,
++                   downloaded_from=None):
++    # downloaded_from is the (provider, subtitles id) of a download that may be rejected when it fits nothing
+     if not settings.subsync.use_subsync and not force_sync:
+         logging.debug('BAZARR automatic syncing is disabled in settings. Skipping sync routine.')
+         _run_callback(callback, srt_path)
+@@ -44,7 +46,8 @@ def sync_subtitles(video_path,
+                                max_offset_seconds=max_offset_seconds, gss=gss, no_fix_framerate=no_fix_framerate,
+                                reference=reference, force_sync=force_sync, quality_min_score=quality_min_score,
+                                quality_max_offset_seconds=quality_max_offset_seconds,
+-                               quality_max_framerate_deviation=quality_max_framerate_deviation)
++                               quality_max_framerate_deviation=quality_max_framerate_deviation,
++                               downloaded_from=downloaded_from)
+     finally:
+         # always run the callback (ex: post-processing and notifications) once the sync job is done, even if the sync
+         # was skipped, failed or canceled, so it isn't lost now that sync runs in its own job
+@@ -62,7 +65,7 @@ def _run_callback(callback, srt_path):
+ 
+ def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, sonarr_series_id, sonarr_episode_id,
+                     radarr_id, job_id, max_offset_seconds, gss, no_fix_framerate, reference, force_sync,
+-                    quality_min_score, quality_max_offset_seconds, quality_max_framerate_deviation):
++                    quality_min_score, quality_max_offset_seconds, quality_max_framerate_deviation, downloaded_from):
+     if forced:
+         logging.debug('BAZARR cannot sync forced subtitles. Skipping sync routine.')
+     else:
+@@ -134,6 +137,10 @@ def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, s
+             else:
+                 # sync() swallows its own errors and leaves sync_result unset; only an accepted alignment is a success
+                 success = bool(subsync.sync_result and subsync.sync_result.get('sync_was_successful'))
++                if downloaded_from and getattr(subsync, 'fits_nothing', False):
++                    _reject_subtitles(video_path=video_path, srt_path=srt_path, srt_lang=srt_lang, forced=forced,
++                                      hi=hi, sonarr_series_id=sonarr_series_id, sonarr_episode_id=sonarr_episode_id,
++                                      radarr_id=radarr_id, downloaded_from=downloaded_from)
+             if job_id:
+                 jobs_queue.update_job_progress(job_id=job_id, progress_value="max")
+                 jobs_queue.update_job_name(job_id=job_id,
+@@ -146,6 +153,29 @@ def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, s
+     return False
+ 
+ 
++def _reject_subtitles(video_path, srt_path, srt_lang, forced, hi, sonarr_series_id, sonarr_episode_id, radarr_id,
++                      downloaded_from):
++    """Delete and blacklist a download, so the next search for missing subtitles looks for another one."""
++    from radarr.blacklist import blacklist_log_movie
++    from sonarr.blacklist import blacklist_log
++    from subtitles.tools.delete import delete_subtitles
++
++    provider, subs_id = downloaded_from
++    if not delete_subtitles(media_type='series' if sonarr_episode_id else 'movie', language=srt_lang, forced=forced,
++                            hi=hi, media_path=video_path, subtitles_path=srt_path, sonarr_series_id=sonarr_series_id,
++                            sonarr_episode_id=sonarr_episode_id, radarr_id=radarr_id):
++        return
++
++    logging.warning(f'BAZARR rejected these {provider} subtitles because their timing fits neither the audio nor the '
++                    f'English subtitles: {srt_path}')
++    language = f'{srt_lang}:hi' if hi else srt_lang
++    if sonarr_episode_id:
++        blacklist_log(sonarr_series_id=sonarr_series_id, sonarr_episode_id=sonarr_episode_id, provider=provider,
++                      subs_id=subs_id, language=language)
++    else:
++        blacklist_log_movie(radarr_id=radarr_id, provider=provider, subs_id=subs_id, language=language)
++
++
+ def _float_or_default(value, default, warning_label):
+     try:
+         return float(value)
+diff --git a/bazarr/subtitles/tools/lapse.py b/bazarr/subtitles/tools/lapse.py
+index 69d2a10..a09b0a0 100644
+--- a/bazarr/subtitles/tools/lapse.py
++++ b/bazarr/subtitles/tools/lapse.py
+@@ -19,6 +19,7 @@ from subtitles.processing import ProcessSubtitlesResult
+ from languages.get_languages import language_from_alpha2
+ from utilities.path_mappings import path_mappings
+ from app.config import settings
++from app.database import get_subtitles
+ from app.get_args import args
+ from app.jobs_queue import jobs_queue, JobCanceled
+ from subtitles.tools.subsyncer import SubSyncer
+@@ -54,6 +55,9 @@ class LapseUnavailable(Exception):
+ 
+ 
+ class LapseSyncer(SubSyncer):
++    # True when the subtitles match neither the audio nor the English subtitles of the same video
++    fits_nothing = False
++
+     def sync(self, video_path, srt_path, srt_lang, hi, forced, reference=None, sonarr_series_id=None,
+              sonarr_episode_id=None, radarr_id=None, job_id=None, force_sync=False, **kwargs):
+         url = settings.subsync.lapse_url.strip().rstrip('/')
+@@ -88,10 +92,19 @@ class LapseSyncer(SubSyncer):
+             # lapse only writes a file when it is sure, don't pick up an old attempt
+             if os.path.isfile(srtout):
+                 os.remove(srtout)
+-            if url:
+-                result = self._run_remote(url, source, video_path, srt_path, srtout, options, job_id)
+-            else:
+-                result = self._run_local(exe, source, srt_path, srtout, options, job_id)
++            def run(source, options):
++                if url:
++                    return self._run_remote(url, source, video_path, srt_path, srtout, options, job_id)
++                return self._run_local(exe, source, srt_path, srtout, options, job_id)
++
++            result = run(source, options)
++            if result['verdict'] != 'solid' and srt_lang != 'en' and not reference and not force_sync:
++                # two texts are much easier to match than a text and speech
++                english = self._english_subtitles(sonarr_episode_id, radarr_id)
++                if english:
++                    logging.debug(f'BAZARR LAPSE is not sure ({result["verdict"]}), trying again against {english}')
++                    result = run(english, {'no_embedded': False, 'audio_track': None, 'sub_track': None})
++                    self.fits_nothing = result['verdict'] != 'solid'
+ 
+             if result['verdict'] != 'solid' or not os.path.isfile(srtout):
+                 why = f'{result["verdict"]}: {result.get("why") or "nothing to change"}'
+@@ -123,6 +136,17 @@ class LapseSyncer(SubSyncer):
+             if os.path.isfile(srtout):
+                 os.remove(srtout)
+ 
++    @staticmethod
++    def _english_subtitles(sonarr_episode_id, radarr_id):
++        # a new English download is no reference until its own sync has run
++        not_synced = [job.kwargs.get('srt_path')
++                      for job in list(jobs_queue.jobs_pending_queue) + list(jobs_queue.jobs_running_queue) if job.is_sync]
++        candidates = [subtitles for subtitles in get_subtitles(sonarr_episode_id=sonarr_episode_id, radarr_id=radarr_id)
++                      if subtitles['embedded_track_id'] is None and subtitles['code3'] == 'eng'
++                      and not subtitles['forced'] and subtitles['path'] and subtitles['path'].lower().endswith('.srt')
++                      and subtitles['path'] not in not_synced and os.path.isfile(subtitles['path'])]
++        return min(candidates, key=lambda subtitles: subtitles['hi'])['path'] if candidates else None
++
+     def _run_local(self, exe, source, srt_path, srtout, options, job_id):
+         command = [exe, source, srt_path, '--output', srtout, '--no-backup', '--no-sidecar', '--json']
+         if options['no_embedded']:
