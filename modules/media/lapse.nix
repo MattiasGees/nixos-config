@@ -38,8 +38,10 @@ in
   # Database and cache of analysed audio; safe to lose.
   systemd.tmpfiles.rules = [ "d /var/lib/lapse 0750 lapse media - -" ];
 
-  # These override Bazarr's web UI. Bazarr only saves results LAPSE is sure of,
-  # and falls back to ffsubsync when the container is down.
+  # These override Bazarr's web UI. Bazarr only saves results LAPSE is sure of.
+  # Our patch in bazarr.nix gives it a second try against the English subtitle and
+  # then rejects the download. Bazarr falls back to ffsubsync when the container
+  # is down.
   services.bazarr.settings.subsync = {
     use_subsync = true;
     engine = "lapse";

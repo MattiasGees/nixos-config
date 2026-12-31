@@ -3,10 +3,14 @@
 # Pass needed). Config on the fast pool (SQLite DB worth keeping on the redundant
 # NVMe mirror), library access via the shared `media` group. No openFirewall —
 # localhost only, Caddy is the only ingress (port 6767).
-{ lib, ... }:
+{ lib, pkgs, ... }:
 {
   services.bazarr = {
     enable = true;
+    # Makes the sync with LAPSE (lapse.nix) stricter; details in the patch.
+    package = pkgs.bazarr.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./bazarr-lapse-english-reference.patch ];
+    });
     dataDir = "/srv/fast/appdata/bazarr";
     settings.general.port = 6767;
     # Lowest match score for series, in percent (Bazarr's default is 90). The
