@@ -6,9 +6,11 @@ grabs it through an ID-based indexer search but then refuses to import it:
 "Found matching series via grab history, but release was matched to series
 by ID. Automatic import is not possible." (CompletedDownloadService.)
 
-This does what the Manual Import dialog does for those queue items only, and
-only for files Sonarr itself maps cleanly: the grabbed series, episodes that
-were part of the grab, no import rejections. Anything else stays blocked.
+This does what the Manual Import dialog does for those queue items only, once
+the download client reports them complete, and only for files Sonarr itself
+maps cleanly: the grabbed series, episodes that were part of the grab, no
+import rejections, and no episode that another file is already being imported
+for. Anything else stays blocked.
 
 API: /api/v5 of Sonarr 5.0 (the same endpoints its own UI uses).
 """
@@ -52,6 +54,11 @@ def call(method, path, params=None, body=None):
 def blocked_by_id_match(item):
     if item.get("trackedDownloadState") != "importBlocked":
         return False
+    # The block message and state stay on the item when qBittorrent rechecks,
+    # moves or re-downloads the torrent; Sonarr itself only imports while the
+    # client reports it complete (CompletedDownloadService.Check).
+    if item.get("status") != "completed":
+        return False
     if not item.get("seriesId") or not item.get("downloadId"):
         return False
     return any(
@@ -75,13 +82,21 @@ def queue_items():
         page += 1
 
 
-def importable_files(item):
-    """Files of one queue item that are safe to import, as ManualImportFile."""
+def importable_files(item, claimed):
+    """Files of one queue item that are safe to import, as ManualImportFile.
+
+    claimed holds the episode IDs already being imported this run, and gets
+    the episodes of every file returned here added to it.
+    """
     series_id = item["seriesId"]
     grabbed = set(item.get("episodeIds") or [])
+    # No seriesId: with one, ManualImportService.ProcessFolder forces that
+    # series onto every file of a folder download. Without it, Sonarr parses
+    # the folder name and only falls back to the grabbed series when that
+    # finds nothing, so a release that parses to another series is caught by
+    # the series check below.
     candidates = call("GET", "manualimport", {
         "downloadIds": item["downloadId"],
-        "seriesId": series_id,
         "filterExistingFiles": "true",
     })
 
@@ -99,10 +114,20 @@ def importable_files(item):
                 reasons.append(f"episodes {episode_ids} not in grab {sorted(grabbed)}")
             elif not c.get("quality") or not c.get("languages"):
                 reasons.append("no quality or language")
+            elif claimed & set(episode_ids):
+                # ManualImport imports each file without an upgrade check, so
+                # a second file for the same episode would replace the first
+                # whatever its quality. While its download stays blocked, the
+                # next run sees this file again, with Sonarr's upgrade
+                # rejection if it isn't better.
+                reasons.append(
+                    f"episodes {sorted(claimed & set(episode_ids))} already "
+                    "being imported from another file")
         if reasons:
             print(f"  skip {name}: {'; '.join(map(str, reasons))}")
             continue
 
+        claimed.update(episode_ids)
         print(f"  import {name} -> episodes {episode_ids}")
         files.append({
             "path": c["path"],
@@ -133,9 +158,10 @@ def main():
         return 0
 
     blocked = [i for i in queue_items() if blocked_by_id_match(i)]
+    claimed = set()
     for item in blocked:
         print(f"{item['title']} (series {item['seriesId']}, {item['downloadId']}):")
-        files = importable_files(item)
+        files = importable_files(item, claimed)
         if not files:
             continue
         if DRY_RUN:
