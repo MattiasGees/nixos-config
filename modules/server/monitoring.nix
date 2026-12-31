@@ -6,7 +6,8 @@
 #   uses node_systemd_unit_state (failed runs, via the default
 #   NodeSystemdServiceFailed alert) and node_systemd_timer_last_trigger_seconds
 #   (runs that stop happening). The backup timers are Persistent, so the last
-#   trigger survives a reboot.
+#   trigger survives a reboot. Its textfile collector also serves metrics files
+#   that jobs write themselves: sonarr-id-match-import (media/sonarr.nix).
 # - restic exporter :9753: snapshot age/count/size read from the Hetzner repo
 #   every 6h, an independent check that backups actually land offsite.
 # - zfs exporter :9134: pool size/allocation/fragmentation/health and dataset

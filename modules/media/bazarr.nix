@@ -7,10 +7,11 @@
 {
   services.bazarr = {
     enable = true;
-    # The patches are for the translation fallback, which
-    # subtitle-translation.nix turns on (details in the patches). The first is
-    # TEMPORARY: the assert fails evaluation once nixpkgs ships those fixes;
-    # then drop it and the assert, but keep the others.
+    # The last patch makes the sync with LAPSE (lapse.nix) stricter. The others are
+    # for the translation fallback, which subtitle-translation.nix turns on.
+    # Details in the patches. The first is TEMPORARY: the assert fails evaluation
+    # once nixpkgs ships those fixes; then drop it and the assert, but keep the
+    # others.
     package =
       assert lib.assertMsg (lib.versionOlder pkgs.bazarr.version "1.6.4")
         "Bazarr 1.6.4 has the fixes in bazarr-translation-fallback.patch: remove that patch, keep the others";
@@ -20,10 +21,16 @@
           ./bazarr-translation-reuse-source.patch
           ./bazarr-translation-sync.patch
           ./bazarr-translation-after-rejections.patch
+          ./bazarr-lapse-english-reference.patch
         ];
       });
     dataDir = "/srv/fast/appdata/bazarr";
     settings.general.port = 6767;
+    # Lowest match score for series, in percent (Bazarr's default is 90). The
+    # right episode scores 86 without a matching release; that mostly means other
+    # timing, which LAPSE fixes (lapse.nix). Series, season and episode always
+    # have to match.
+    settings.general.minimum_score = 86;
   };
 
   # media = read /srv/media and write sidecar subtitles next to each video.
