@@ -7,78 +7,146 @@ file as downloaded. Of 88 such files (Grey's Anatomy, 2026-12-31) 76 were 4 to
 bad.
 
 So try again against the English file. If that fails too, delete the subtitle and
-put it on Bazarr's blacklist, so that the next search finds another one. English
-subtitles, ones picked by hand and videos without an English .srt are left alone.
+put it on Bazarr's blacklist, so that the next search finds another one. If it was
+an upgrade, the subtitle that it replaced comes back. English subtitles, ones
+picked by hand and videos without an English .srt are left alone.
 Not in upstream's development branch (checked 2026-12-31).
 
+diff --git a/bazarr/subtitles/download.py b/bazarr/subtitles/download.py
+index 2daf3d9..ef0b3a9 100644
+--- a/bazarr/subtitles/download.py
++++ b/bazarr/subtitles/download.py
+@@ -277,6 +277,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                             fld = get_target_folder(path)
+                             chmod = int(settings.general.chmod, 8) if not sys.platform.startswith(
+                                 'win') and settings.general.chmod_enabled else None
++                            replaces = _read_replaced_subtitle(previous_subtitles_to_delete) if is_upgrade else None
+                             saved_subtitles = save_subtitles(video.original_path, subtitles,
+                                                              single=settings.general.single_language,
+                                                              tags=None,  # fixme
+@@ -338,7 +339,8 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                 processed_subtitle = process_subtitle(subtitle=subtitle, media_type=media_type,
+                                                                       audio_language=audio_language,
+                                                                       is_upgrade=is_upgrade, is_manual=False,
+-                                                                      path=path, max_score=max_score, job_id=job_id)
++                                                                      path=path, max_score=max_score, job_id=job_id,
++                                                                      replaces=replaces)
+                                 if not processed_subtitle:
+                                     logging.debug(f"BAZARR unable to process this subtitles: {subtitle}")
+                                     continue
+@@ -372,6 +374,15 @@ def _blacklist_unusable_subtitles(video, subtitles, media_type, language, failed
+         blacklist_subtitle(subtitle.provider_name, subtitle.id, media_type, ids, language)
+ 
+ 
++def _read_replaced_subtitle(previous_path):
++    # the upgrade overwrites or deletes this file, but the sync may still reject the new one
++    try:
++        with open(previous_path, 'rb') as f:
++            return previous_path, f.read()
++    except (OSError, TypeError):
++        return None
++
++
+ def _remove_superseded_subtitle(previous_path: str, saved_subtitles: list, formats: set[str]) -> None:
+     """Delete the subtitle that an upgrade replaced, unless the upgrade wrote to the same file.
+ 
 diff --git a/bazarr/subtitles/processing.py b/bazarr/subtitles/processing.py
-index fa387cf..0a94a5e 100644
+index fa387cf..bf165dd 100644
 --- a/bazarr/subtitles/processing.py
 +++ b/bazarr/subtitles/processing.py
-@@ -185,6 +185,8 @@ def process_subtitle(subtitle, media_type, audio_language, path, max_score, is_u
+@@ -42,7 +42,7 @@ class ProcessSubtitlesResult:
+ 
+ 
+ def process_subtitle(subtitle, media_type, audio_language, path, max_score, is_upgrade=False, is_manual=False,
+-                     job_id=None):
++                     job_id=None, replaces=None):
+     use_postprocessing = settings.general.use_postprocessing
+     postprocessing_cmd = settings.general.postprocessing_cmd
+ 
+@@ -185,6 +185,9 @@ def process_subtitle(subtitle, media_type, audio_language, path, max_score, is_u
                         srt_lang=downloaded_language_code2,
                         percent_score=percent_score,
                         callback=_after_sync,
 +                       # subtitles picked by hand are never rejected
 +                       downloaded_from=None if is_manual else (downloaded_provider, subtitle_id),
++                       replaces=replaces,
                         **sync_ids)
      else:
          _after_sync()
 diff --git a/bazarr/subtitles/sync.py b/bazarr/subtitles/sync.py
-index c6467f3..0baba71 100644
+index c6467f3..f5273c3 100644
 --- a/bazarr/subtitles/sync.py
 +++ b/bazarr/subtitles/sync.py
-@@ -25,7 +25,9 @@ def sync_subtitles(video_path,
+@@ -4,7 +4,10 @@
+ import logging
+ 
+ from app.config import settings
++from app.database import TableHistory, TableHistoryMovie, database, select
+ from app.jobs_queue import jobs_queue, JobCanceled
++from utilities.path_mappings import path_mappings
++from utilities.post_processing import set_chmod
+ 
+ 
+ def sync_subtitles(video_path,
+@@ -25,7 +28,11 @@ def sync_subtitles(video_path,
                     callback=None,
                     quality_min_score=None,
                     quality_max_offset_seconds=None,
 -                   quality_max_framerate_deviation=None):
 +                   quality_max_framerate_deviation=None,
-+                   downloaded_from=None):
-+    # downloaded_from is the (provider, subtitles id) of a download that may be rejected when it fits nothing
++                   downloaded_from=None,
++                   replaces=None):
++    # downloaded_from is the (provider, subtitles id) of a download that may be rejected when it fits nothing, and
++    # replaces the (path, content) of the subtitles to put back in that case
      if not settings.subsync.use_subsync and not force_sync:
          logging.debug('BAZARR automatic syncing is disabled in settings. Skipping sync routine.')
          _run_callback(callback, srt_path)
-@@ -44,7 +46,8 @@ def sync_subtitles(video_path,
+@@ -44,7 +51,8 @@ def sync_subtitles(video_path,
                                 max_offset_seconds=max_offset_seconds, gss=gss, no_fix_framerate=no_fix_framerate,
                                 reference=reference, force_sync=force_sync, quality_min_score=quality_min_score,
                                 quality_max_offset_seconds=quality_max_offset_seconds,
 -                               quality_max_framerate_deviation=quality_max_framerate_deviation)
 +                               quality_max_framerate_deviation=quality_max_framerate_deviation,
-+                               downloaded_from=downloaded_from)
++                               downloaded_from=downloaded_from, replaces=replaces)
      finally:
          # always run the callback (ex: post-processing and notifications) once the sync job is done, even if the sync
          # was skipped, failed or canceled, so it isn't lost now that sync runs in its own job
-@@ -62,7 +65,7 @@ def _run_callback(callback, srt_path):
+@@ -62,7 +70,8 @@ def _run_callback(callback, srt_path):
  
  def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, sonarr_series_id, sonarr_episode_id,
                      radarr_id, job_id, max_offset_seconds, gss, no_fix_framerate, reference, force_sync,
 -                    quality_min_score, quality_max_offset_seconds, quality_max_framerate_deviation):
-+                    quality_min_score, quality_max_offset_seconds, quality_max_framerate_deviation, downloaded_from):
++                    quality_min_score, quality_max_offset_seconds, quality_max_framerate_deviation, downloaded_from,
++                    replaces):
      if forced:
          logging.debug('BAZARR cannot sync forced subtitles. Skipping sync routine.')
      else:
-@@ -134,6 +137,10 @@ def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, s
+@@ -134,6 +143,10 @@ def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, s
              else:
                  # sync() swallows its own errors and leaves sync_result unset; only an accepted alignment is a success
                  success = bool(subsync.sync_result and subsync.sync_result.get('sync_was_successful'))
 +                if downloaded_from and getattr(subsync, 'fits_nothing', False):
 +                    _reject_subtitles(video_path=video_path, srt_path=srt_path, srt_lang=srt_lang, forced=forced,
 +                                      hi=hi, sonarr_series_id=sonarr_series_id, sonarr_episode_id=sonarr_episode_id,
-+                                      radarr_id=radarr_id, downloaded_from=downloaded_from)
++                                      radarr_id=radarr_id, downloaded_from=downloaded_from, replaces=replaces)
              if job_id:
                  jobs_queue.update_job_progress(job_id=job_id, progress_value="max")
                  jobs_queue.update_job_name(job_id=job_id,
-@@ -146,6 +153,29 @@ def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, s
+@@ -146,6 +159,85 @@ def _sync_subtitles(video_path, srt_path, srt_lang, forced, hi, percent_score, s
      return False
  
  
 +def _reject_subtitles(video_path, srt_path, srt_lang, forced, hi, sonarr_series_id, sonarr_episode_id, radarr_id,
-+                      downloaded_from):
-+    """Delete and blacklist a download, so the next search for missing subtitles looks for another one."""
++                      downloaded_from, replaces):
++    """Delete and blacklist a download, so the next search for missing subtitles looks for another one. An upgrade is
++    undone instead: the subtitles it replaced come back."""
 +    from radarr.blacklist import blacklist_log_movie
 +    from sonarr.blacklist import blacklist_log
 +    from subtitles.tools.delete import delete_subtitles
++
++    if any(job.is_sync and job.kwargs.get('srt_path') == srt_path for job in list(jobs_queue.jobs_pending_queue)):
++        logging.debug(f'BAZARR a newer download has replaced these subtitles, leaving them to its own sync: {srt_path}')
++        return
 +
 +    provider, subs_id = downloaded_from
 +    if not delete_subtitles(media_type='series' if sonarr_episode_id else 'movie', language=srt_lang, forced=forced,
@@ -94,6 +162,57 @@ index c6467f3..0baba71 100644
 +                      subs_id=subs_id, language=language)
 +    else:
 +        blacklist_log_movie(radarr_id=radarr_id, provider=provider, subs_id=subs_id, language=language)
++
++    if replaces:
++        _restore_subtitles(*replaces, video_path=video_path, sonarr_series_id=sonarr_series_id,
++                           sonarr_episode_id=sonarr_episode_id, radarr_id=radarr_id, rejected=downloaded_from)
++
++
++def _restore_subtitles(srt_path, content, video_path, sonarr_series_id, sonarr_episode_id, radarr_id, rejected):
++    from radarr.history import history_log_movie
++    from sonarr.history import history_log
++    from subtitles.indexer.movies import store_subtitles_movie
++    from subtitles.indexer.series import store_subtitles
++    from subtitles.processing import ProcessSubtitlesResult
++
++    try:
++        # never overwrite a file that has been written in the meantime
++        with open(srt_path, 'xb') as f:
++            f.write(content)
++        set_chmod(srt_path)
++    except FileExistsError:
++        return
++    except OSError:
++        logging.exception(f'BAZARR cannot restore these subtitles: {srt_path}')
++        return
++    logging.info(f'BAZARR restored the subtitles that the rejected ones had replaced: {srt_path}')
++
++    if sonarr_episode_id:
++        store_subtitles(sonarr_episode_id)
++        table, reverse = TableHistory, path_mappings.path_replace_reverse
++    else:
++        store_subtitles_movie(radarr_id)
++        table, reverse = TableHistoryMovie, path_mappings.path_replace_reverse_movie
++
++    # Upgrades only look at what happened after the last deletion, so log the restored subtitles again
++    logged = [row for row in database.execute(
++        select(table)
++        .where(table.video_path == reverse(video_path), table.subtitles_path == reverse(srt_path),
++               table.action.not_in([0, 5]))  # deleted, synced
++        .order_by(table.id.desc())).scalars() if (row.provider, row.subs_id) != tuple(map(str, rejected))]
++    if not logged:
++        return
++    result = ProcessSubtitlesResult(message=f'{logged[0].provider} subtitles restored, because the ones from '
++                                            f'{rejected[0]} that replaced them were rejected.',
++                                    reversed_path=logged[0].video_path, downloaded_language_code2=logged[0].language,
++                                    downloaded_provider=logged[0].provider, score=logged[0].score, forced=None,
++                                    subtitle_id=logged[0].subs_id, reversed_subtitles_path=logged[0].subtitles_path,
++                                    hearing_impaired=None)
++    result.matched, result.not_matched = logged[0].matched, logged[0].not_matched
++    if sonarr_episode_id:
++        history_log(logged[0].action, sonarr_series_id, sonarr_episode_id, result)
++    else:
++        history_log_movie(logged[0].action, radarr_id, result)
 +
 +
  def _float_or_default(value, default, warning_label):
