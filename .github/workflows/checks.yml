@@ -76,6 +76,10 @@ jobs:
       - name: Build Caddy with plugins
         run: nix build --impure --no-link -L ".#nixosConfigurations.polaris.config.services.caddy.package"
 
+      # Shows whether our patches still apply; docs/polaris/bazarr.md
+      - name: Build patched Bazarr
+        run: nix build --impure --no-link -L ".#nixosConfigurations.polaris.config.services.bazarr.package"
+
   polaris-zfs:
     runs-on: ubuntu-latest
     timeout-minutes: 60

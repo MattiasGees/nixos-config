@@ -66,3 +66,231 @@ index a34e2a4..51edee2 100644
                              downloaded_subtitles = download_best_subtitles(
                                  videos={video},
                                  languages={Language(alpha3_from_alpha2(settings.translator.translate_fallback_source_language))},
+diff --git a/tests/bazarr/test_download_embedded_fallback.py b/tests/bazarr/test_download_embedded_fallback.py
+index 851f309..d429fcf 100644
+--- a/tests/bazarr/test_download_embedded_fallback.py
++++ b/tests/bazarr/test_download_embedded_fallback.py
+@@ -8,6 +8,8 @@ from subtitles.download import (
+     _extract_and_translate_embedded_fallback,
+     _profile_code2,
+     _find_embedded_fallback_source,
++    _find_existing_fallback_source,
++    _translate_fallback_source,
+     generate_subtitles,
+ )
+ 
+@@ -159,10 +161,12 @@ def _fallback_search(mocker):
+     mocker.patch("subtitles.download.get_target_folder", return_value=None)
+     download = mocker.patch("subtitles.download.download_best_subtitles")
+     find_source = mocker.patch("subtitles.download._find_embedded_fallback_source", return_value=None)
++    find_existing = mocker.patch("subtitles.download._find_existing_fallback_source", return_value=None)
+     extract = mocker.patch("subtitles.download._extract_and_translate_embedded_fallback")
+     translate = mocker.patch("subtitles.download._translate_fallback_source")
+     save = mocker.patch("subtitles.download.save_subtitles", return_value=[])
+     process = mocker.patch("subtitles.download.process_subtitle")
++    sync = mocker.patch("subtitles.download.sync_subtitles", create=True)
+     mocker.patch("subtitles.download.subliminal")
+ 
+     return SimpleNamespace(
+@@ -170,10 +174,12 @@ def _fallback_search(mocker):
+         settings=settings,
+         download=download,
+         find_source=find_source,
++        find_existing=find_existing,
+         extract=extract,
+         translate=translate,
+         save=save,
+         process=process,
++        sync=sync,
+     )
+ 
+ 
+@@ -521,3 +527,188 @@ def test_generate_subtitles_keeps_provider_custom_language_subtitle_when_source_
+     ctx.translate.assert_not_called()
+     ctx.process.assert_called_once()
+     assert ctx.process.call_args.kwargs["subtitle"] is subtitle
++
++
++def _indexed(path, code3="eng", forced=False, hi=False, embedded_track_id=None):
++    return {"path": str(path) if path else None, "code3": code3, "forced": forced, "hi": hi,
++            "embedded_track_id": embedded_track_id}
++
++
++def test_find_existing_fallback_source_prefers_the_file_without_hi(mocker, tmp_path):
++    plain, hi = tmp_path / "Movie.en.srt", tmp_path / "Movie.en.hi.srt"
++    plain.write_text("plain")
++    hi.write_text("hi")
++    get_subtitles = mocker.patch("subtitles.download.get_subtitles",
++                                 return_value=[_indexed(hi, hi=True), _indexed(plain)])
++
++    assert _find_existing_fallback_source(SimpleNamespace(sonarrEpisodeId=99), "en", "series") == str(plain)
++    get_subtitles.assert_called_once_with(sonarr_episode_id=99)
++
++
++def test_find_existing_fallback_source_uses_hi_when_it_is_the_only_file(mocker, tmp_path):
++    hi = tmp_path / "Movie.en.hi.srt"
++    hi.write_text("hi")
++    get_subtitles = mocker.patch("subtitles.download.get_subtitles", return_value=[_indexed(hi, hi=True)])
++
++    assert _find_existing_fallback_source(SimpleNamespace(radarrId=42), "en", "movie") == str(hi)
++    get_subtitles.assert_called_once_with(radarr_id=42)
++
++
++def test_find_existing_fallback_source_ignores_unusable_subtitles(mocker, tmp_path):
++    french, forced, ass = (tmp_path / name for name in ("Movie.fr.srt", "Movie.en.forced.srt", "Movie.en.ass"))
++    for path in (french, forced, ass):
++        path.write_text("text")
++    mocker.patch("subtitles.download.get_subtitles", return_value=[
++        _indexed(None, embedded_track_id=3),
++        _indexed(french, code3="fra"),
++        _indexed(forced, forced=True),
++        _indexed(ass),
++        _indexed(tmp_path / "Deleted.en.srt"),
++    ])
++
++    assert _find_existing_fallback_source(SimpleNamespace(radarrId=42), "en", "movie") is None
++
++
++def test_find_existing_fallback_source_needs_a_known_video(mocker):
++    get_subtitles = mocker.patch("subtitles.download.get_subtitles")
++
++    assert _find_existing_fallback_source(SimpleNamespace(), "en", "series") is None
++    get_subtitles.assert_not_called()
++
++
++def test_generate_subtitles_translates_existing_source_without_downloading_it_again(mocker):
++    # Downloading it again would overwrite the file next to the video.
++    ctx = _fallback_search(mocker)
++    ctx.find_existing.return_value = "/media/Movie.en.srt"
++    ctx.download.side_effect = [
++        {ctx.video: []},
++        {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
++    ]
++
++    _run_fallback_search()
++
++    ctx.find_existing.assert_called_once_with(ctx.video, "en", "movie")
++    assert ctx.download.call_count == 1
++    ctx.find_source.assert_not_called()
++    ctx.save.assert_not_called()
++    ctx.translate.assert_called_once_with(
++        video_path="/media/Movie.mkv",
++        source_srt_file="/media/Movie.en.srt",
++        from_lang="en",
++        to_lang="fr",
++        forced=False,
++        hi=False,
++        media_type="movie",
++        sonarr_series_id=None,
++        sonarr_episode_id=None,
++        radarr_id=42,
++        original_format=False,
++        job_id=99,
++    )
++
++
++def test_generate_subtitles_keeps_existing_source_when_its_translation_fails(mocker, caplog):
++    ctx = _fallback_search(mocker)
++    ctx.find_existing.return_value = "/media/Movie.en.srt"
++    ctx.translate.side_effect = RuntimeError("server is down")
++    ctx.download.side_effect = [
++        {ctx.video: []},
++        {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
++    ]
++
++    with caplog.at_level(logging.ERROR):
++        _run_fallback_search()
++
++    ctx.translate.assert_called_once()
++    assert ctx.download.call_count == 1
++    ctx.save.assert_not_called()
++    assert "failed translating existing fallback subtitle" in caplog.text
++
++
++def test_provider_subtitle_wins_over_translating_an_existing_source(mocker):
++    ctx = _fallback_search(mocker)
++    ctx.find_existing.return_value = "/media/Movie.en.srt"
++    ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
++    ctx.save.return_value = [
++        SimpleNamespace(language=Language("fra"), storage_path="/media/Movie.fr.srt", matches=set()),
++    ]
++
++    _run_fallback_search()
++
++    ctx.translate.assert_not_called()
++    ctx.process.assert_called_once()
++
++
++@pytest.mark.parametrize("kwargs", [{"is_upgrade": True}, {"target": "en"}])
++def test_existing_source_is_not_translated_for_upgrades_or_the_source_language(mocker, kwargs):
++    ctx = _fallback_search(mocker)
++    if kwargs.get("target") == "en":
++        mocker.patch("subtitles.download._get_language_obj", return_value={Language("eng")})
++    ctx.find_existing.return_value = "/media/Movie.en.srt"
++    ctx.download.side_effect = [{ctx.video: []}]
++
++    _run_fallback_search(**kwargs)
++
++    ctx.translate.assert_not_called()
++
++
++def _translate_source(mocker, translated_path, media_type="movie", hi=False):
++    mocker.patch("subtitles.download.translate_subtitles_file", return_value=translated_path)
++    mocker.patch("subtitles.indexer.series.store_subtitles")
++    mocker.patch("subtitles.indexer.movies.store_subtitles_movie")
++    sync = mocker.patch("subtitles.download.sync_subtitles", create=True)
++    ids = {"sonarr_series_id": 7, "sonarr_episode_id": 99, "radarr_id": None} if media_type == "episode" else \
++        {"sonarr_series_id": None, "sonarr_episode_id": None, "radarr_id": 42}
++    result = _translate_fallback_source(video_path="/media/Movie.mkv", source_srt_file="/media/Movie.en.srt",
++                                        from_lang="en", to_lang="nl", forced=False, hi=hi, media_type=media_type,
++                                        original_format=False, job_id=99, **ids)
++    return result, sync, ids
++
++
++@pytest.mark.parametrize("media_type", ["episode", "movie"])
++def test_translated_fallback_is_synced_like_a_download(mocker, media_type):
++    # The source's own sync may still be waiting in the queue, so its timing can't be trusted.
++    result, sync, ids = _translate_source(mocker, "/media/Movie.nl.srt", media_type)
++
++    assert result == "/media/Movie.nl.srt"
++    # no job_id: it has to become its own job, like the sync of a download
++    sync.assert_called_once_with(video_path="/media/Movie.mkv", srt_path="/media/Movie.nl.srt", srt_lang="nl",
++                                 forced=False, hi=False, percent_score=0, **ids)
++
++
++def test_failed_fallback_translation_is_not_synced(mocker):
++    result, sync, _ = _translate_source(mocker, None)
++
++    assert result is None
++    sync.assert_not_called()
++
++
++@pytest.mark.parametrize("translation_error", [None, RuntimeError("server is down")])
++def test_downloaded_fallback_source_is_synced_too(mocker, translation_error):
++    ctx = _fallback_search(mocker)
++    ctx.download.side_effect = [
++        {ctx.video: []},
++        {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
++    ]
++    ctx.save.return_value = [
++        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set(), score=86),
++    ]
++    ctx.translate.side_effect = translation_error
++
++    _run_fallback_search()
++
++    ctx.sync.assert_called_once_with(video_path="/media/Movie.mkv", srt_path="/media/Movie.en.srt", srt_lang="en",
++                                     forced=False, hi=False, percent_score=86, sonarr_series_id=None,
++                                     sonarr_episode_id=None, radarr_id=42)
++
++
++def test_existing_fallback_source_is_not_synced(mocker):
++    # It isn't a new download, and may have been put there by hand.
++    ctx = _fallback_search(mocker)
++    ctx.find_existing.return_value = "/media/Movie.en.srt"
++    ctx.download.side_effect = [{ctx.video: []}]
++
++    _run_fallback_search()
++
++    ctx.translate.assert_called_once()
++    ctx.sync.assert_not_called()

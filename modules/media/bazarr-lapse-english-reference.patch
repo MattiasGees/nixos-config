@@ -13,10 +13,10 @@ picked by hand and videos without an English .srt are left alone.
 Not in upstream's development branch (checked 2026-12-31).
 
 diff --git a/bazarr/subtitles/download.py b/bazarr/subtitles/download.py
-index 2daf3d9..ef0b3a9 100644
+index c76d7a4..f585fad 100644
 --- a/bazarr/subtitles/download.py
 +++ b/bazarr/subtitles/download.py
-@@ -277,6 +277,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+@@ -384,6 +384,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                              fld = get_target_folder(path)
                              chmod = int(settings.general.chmod, 8) if not sys.platform.startswith(
                                  'win') and settings.general.chmod_enabled else None
@@ -24,7 +24,7 @@ index 2daf3d9..ef0b3a9 100644
                              saved_subtitles = save_subtitles(video.original_path, subtitles,
                                                               single=settings.general.single_language,
                                                               tags=None,  # fixme
-@@ -338,7 +339,8 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+@@ -458,7 +459,8 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                  processed_subtitle = process_subtitle(subtitle=subtitle, media_type=media_type,
                                                                        audio_language=audio_language,
                                                                        is_upgrade=is_upgrade, is_manual=False,
@@ -34,7 +34,7 @@ index 2daf3d9..ef0b3a9 100644
                                  if not processed_subtitle:
                                      logging.debug(f"BAZARR unable to process this subtitles: {subtitle}")
                                      continue
-@@ -372,6 +374,15 @@ def _blacklist_unusable_subtitles(video, subtitles, media_type, language, failed
+@@ -492,6 +494,15 @@ def _blacklist_unusable_subtitles(video, subtitles, media_type, language, failed
          blacklist_subtitle(subtitle.provider_name, subtitle.id, media_type, ids, language)
  
  
@@ -282,3 +282,491 @@ index 69d2a10..a09b0a0 100644
      def _run_local(self, exe, source, srt_path, srtout, options, job_id):
          command = [exe, source, srt_path, '--output', srtout, '--no-backup', '--no-sidecar', '--json']
          if options['no_embedded']:
+diff --git a/tests/bazarr/test_lapse_syncer.py b/tests/bazarr/test_lapse_syncer.py
+index 16e91bd..0ff1daf 100644
+--- a/tests/bazarr/test_lapse_syncer.py
++++ b/tests/bazarr/test_lapse_syncer.py
+@@ -4,11 +4,13 @@ import stat
+ import sys
+ import textwrap
+ import time
++from collections import deque
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from threading import Event, Thread, Timer
+ 
+ import pytest
+ 
++from app.jobs_queue import Job
+ from subtitles import sync as sync_module
+ from subtitles.tools import lapse as lapse_module
+ from subtitles.tools.lapse import LapseSyncer, check_lapse
+@@ -254,7 +256,7 @@ class FakeLapseHandler(BaseHTTPRequestHandler):
+         self.send_header("Transfer-Encoding", "chunked")
+         self.end_headers()
+         try:
+-            for line in self.server.lines:
++            for line in self.server.replies.pop(0) if self.server.replies else self.server.lines:
+                 self._chunk(json.dumps(line).encode() + b"\n")
+             while self.server.heartbeat:
+                 self._chunk(b"\n")
+@@ -284,6 +286,7 @@ def server(monkeypatch):
+     server.handle_error = lambda *args: None  # the cancel test hangs up on purpose
+     server.daemon_threads = True
+     server.posted, server.lines, server.status = [], [], 200
++    server.replies = []  # lines per request, when they differ
+     server.heartbeat, server.hung_up = False, Event()
+     Thread(target=server.serve_forever, daemon=True).start()
+     monkeypatch.setattr(lapse_module.settings.subsync, "lapse_url", f"http://127.0.0.1:{server.server_port}/")
+@@ -390,3 +393,127 @@ def test_check_lapse_reads_the_version(tmp_path, server):
+     assert check_lapse(url="", path=str(exe)) == "2.5.0"
+     with pytest.raises(RuntimeError, match="not found"):
+         check_lapse(url="", path=str(tmp_path / "missing"))
++
++
++UNSURE = {**SOLID, "verdict": "unsure", "why": "not sure"}
++NOTHING = {**SOLID, "verdict": "nothing", "why": "a guess"}
++
++
++@pytest.fixture
++def dutch(tmp_path, monkeypatch):
++    """A Dutch subtitle next to an English one, both indexed."""
++    srt, english, hi = (tmp_path / f"movie.{name}.srt" for name in ("nl", "en", "en.hi"))
++    srt.write_text("original")
++    english.write_text("english")
++    hi.write_text("english hi")
++    indexed = [_indexed(hi, "eng", hi=True), _indexed(english, "eng"), _indexed(srt, "nld")]
++    monkeypatch.setattr(lapse_module, "get_subtitles", lambda **ids: indexed, raising=False)
++    monkeypatch.setattr(lapse_module.settings.subsync, "force_audio", True)
++    return srt
++
++
++def _indexed(path, code3, hi=False, forced=False, embedded_track_id=None):
++    return {"path": str(path) if path else None, "code3": code3, "hi": hi, "forced": forced,
++            "embedded_track_id": embedded_track_id}
++
++
++def _sync_dutch(srt, **kwargs):
++    syncer = LapseSyncer()
++    syncer.sync(video_path="/movies/movie.mkv", srt_path=str(srt), srt_lang="nl", hi=False, forced=False, radarr_id=1,
++                **kwargs)
++    return syncer
++
++
++def test_unsure_audio_is_tried_again_against_the_english_subtitles(dutch, history, server):
++    server.replies = [[_done(UNSURE, None)], [_done()]]
++
++    syncer = _sync_dutch(dutch)
++
++    assert [post["video"] for post in server.posted] == ["/movies/movie.mkv", None]
++    assert server.posted[1]["reference"] == base64.b64encode(b"english").decode()
++    assert dutch.read_text() == "synced"
++    assert syncer.sync_result == {"sync_was_successful": True}
++    assert syncer.fits_nothing is False
++    assert len(history) == 1
++
++
++def test_solid_audio_needs_no_second_try(dutch, history, server):
++    server.lines = [_done()]
++
++    syncer = _sync_dutch(dutch)
++
++    assert len(server.posted) == 1
++    assert syncer.fits_nothing is False
++
++
++def test_subtitles_that_fit_neither_audio_nor_english_are_reported(dutch, history, server):
++    server.replies = [[_done(UNSURE, None)], [_done(NOTHING, None)]]
++
++    syncer = _sync_dutch(dutch)
++
++    assert len(server.posted) == 2
++    assert dutch.read_text() == "original"
++    assert syncer.fits_nothing is True
++
++
++@pytest.mark.parametrize("second", [
++    [{"error": "boom"}],
++    [_done({**SOLID, "unchanged": True}, None)],
++])
++def test_failed_or_unchanged_second_try_is_not_a_mismatch(dutch, history, server, second):
++    server.replies = [[_done(UNSURE, None)], second]
++
++    assert _sync_dutch(dutch).fits_nothing is False
++    assert dutch.read_text() == "original"
++
++
++@pytest.mark.parametrize("kwargs", [{"reference": "a:0"}, {"force_sync": True}])
++def test_chosen_reference_and_manual_sync_get_one_try(dutch, history, server, kwargs):
++    server.lines = [_done(UNSURE, None)]
++
++    syncer = _sync_dutch(dutch, **kwargs)
++
++    assert len(server.posted) == 1
++    assert syncer.fits_nothing is False
++
++
++def test_no_usable_english_subtitles_means_one_try(tmp_path, monkeypatch, dutch, history, server):
++    # a forced one, a track inside the video, another format and a deleted file
++    forced, ass = tmp_path / "movie.en.forced.srt", tmp_path / "movie.en.ass"
++    forced.write_text("forced")
++    ass.write_text("ass")
++    monkeypatch.setattr(lapse_module, "get_subtitles", lambda **ids: [
++        _indexed(forced, "eng", forced=True), _indexed(None, "eng", embedded_track_id=3),
++        _indexed(ass, "eng"), _indexed(tmp_path / "deleted.en.srt", "eng")], raising=False)
++    server.lines = [_done(UNSURE, None)]
++
++    syncer = _sync_dutch(dutch)
++
++    assert len(server.posted) == 1
++    assert syncer.fits_nothing is False
++
++
++def test_english_subtitles_are_not_compared_with_another_english_file(tmp_path, dutch, history, server):
++    server.lines = [_done(UNSURE, None)]
++
++    syncer = LapseSyncer()
++    syncer.sync(video_path="/movies/movie.mkv", srt_path=str(tmp_path / "movie.en.hi.srt"), srt_lang="en", hi=True,
++                forced=False, radarr_id=1)
++
++    assert len(server.posted) == 1
++    assert syncer.fits_nothing is False
++
++
++@pytest.mark.parametrize("queue", ["jobs_pending_queue", "jobs_running_queue"])
++def test_english_subtitles_that_still_need_their_own_sync_are_not_used(tmp_path, monkeypatch, dutch, history, server,
++                                                                      queue):
++    job = Job(1, "Syncing", "bazarr.subtitles.sync", "sync_subtitles",
++              kwargs={"srt_path": str(tmp_path / "movie.en.srt")})
++    monkeypatch.setattr(lapse_module.jobs_queue, queue, deque([job]))
++    monkeypatch.setattr(lapse_module, "get_subtitles", lambda **ids: [_indexed(tmp_path / "movie.en.srt", "eng")])
++    server.lines = [_done(UNSURE, None)]
++
++    syncer = _sync_dutch(dutch)
++
++    assert len(server.posted) == 1
++    assert syncer.fits_nothing is False
+diff --git a/tests/bazarr/test_processing_sync.py b/tests/bazarr/test_processing_sync.py
+new file mode 100644
+index 0000000..6c41c89
+--- /dev/null
++++ b/tests/bazarr/test_processing_sync.py
+@@ -0,0 +1,22 @@
++from types import SimpleNamespace
++
++import pytest
++from subzero.language import Language
++
++from subtitles import processing
++
++
++@pytest.mark.parametrize("is_manual,downloaded_from", [(False, ("someprovider", "123")), (True, None)])
++def test_only_automatic_downloads_can_be_rejected_by_the_sync(mocker, is_manual, downloaded_from):
++    sync = mocker.patch("subtitles.sync.sync_subtitles")
++    mocker.patch.object(processing, "settings").subsync.use_subsync = True
++    mocker.patch.object(processing, "database").execute.return_value.first.return_value = SimpleNamespace(
++        radarrId=42, imdbId="tt1", tmdbId=1)
++    for name in ("event_stream", "event_tracker", "_get_not_matched"):
++        mocker.patch.object(processing, name)
++    subtitle = SimpleNamespace(provider_name="someprovider", uploader=None, release_info=None, id="123", score=60,
++                               language=Language("nld"), storage_path="/media/Movie.nl.srt", matches=set())
++
++    processing.process_subtitle(subtitle, "movie", "English", "/media/Movie.mkv", 100, is_manual=is_manual)
++
++    assert sync.call_args.kwargs["downloaded_from"] == downloaded_from
+diff --git a/tests/bazarr/test_rejected_upgrade.py b/tests/bazarr/test_rejected_upgrade.py
+new file mode 100644
+index 0000000..ce42129
+--- /dev/null
++++ b/tests/bazarr/test_rejected_upgrade.py
+@@ -0,0 +1,225 @@
++"""A rejected upgrade must give back the subtitles it replaced."""
++from collections import deque
++from datetime import datetime, timedelta
++from types import SimpleNamespace
++from unittest import mock
++
++import pytest
++from sqlalchemy import select
++from subzero.language import Language
++
++from app.database import (TableBlacklist, TableBlacklistMovie, TableEpisodes, TableHistory, TableHistoryMovie,
++                          TableMovies, TableShows)
++from app.jobs_queue import Job
++from subtitles import processing, upgrade
++from subtitles import sync as sync_module
++
++OLD, NEW = b"old and in sync", b"new and out of sync"
++
++
++class NothingFits:
++    sync_result = None
++    fits_nothing = True
++
++    def sync(self, **kwargs):
++        pass
++
++
++@pytest.fixture
++def library(memory_session, monkeypatch, tmp_path):
++    video = str(tmp_path / "ep.mkv")
++    memory_session.add(TableShows(path=str(tmp_path), sonarrSeriesId=1, title="Show"))
++    memory_session.add(TableMovies(path=video, radarrId=5, tmdbId="5", title="Movie"))
++    memory_session.commit()
++    memory_session.add(TableEpisodes(sonarrEpisodeId=2, sonarrSeriesId=1, path=video, season=1, episode=1,
++                                     title="Pilot"))
++    memory_session.commit()
++
++    for name in ("subtitles.sync", "subtitles.tools.delete", "subtitles.upgrade", "sonarr.history", "radarr.history",
++                 "sonarr.blacklist", "radarr.blacklist"):
++        monkeypatch.setattr(f"{name}.database", memory_session, raising=False)
++        monkeypatch.setattr(f"{name}.event_stream", lambda *args, **kwargs: None, raising=False)
++    indexed = []
++    for name, function in (("series", "store_subtitles"), ("movies", "store_subtitles_movie")):
++        def index(media_id, use_cache=True):
++            indexed.append((media_id, sorted(path.name for path in tmp_path.glob("*.srt"))))
++
++        monkeypatch.setattr(f"subtitles.indexer.{name}.{function}", index)
++        monkeypatch.setattr(f"subtitles.tools.delete.{function}", index)
++    for name in ("notify_sonarr", "notify_radarr", "call_external_webhook"):
++        monkeypatch.setattr(f"subtitles.tools.delete.{name}", lambda *args, **kwargs: None)
++    monkeypatch.setattr(sync_module, "_create_subsyncer", NothingFits)
++    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync", True)
++    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_threshold", False)
++    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
++    monkeypatch.setattr(sync_module.jobs_queue, "jobs_pending_queue", deque())
++    return SimpleNamespace(session=memory_session, video=video, path=tmp_path, indexed=indexed)
++
++
++def _history(library, table, subs_path, subs_id, action, score, hours_ago, **ids):
++    library.session.add(table(action=action, description="downloaded", video_path=library.video, language="nl",
++                              provider="someprovider", score=score, score_out_of=360 if score else None,
++                              subs_id=subs_id, subtitles_path=str(subs_path), matched="['series']",
++                              timestamp=datetime.now() - timedelta(hours=hours_ago), **ids))
++    library.session.commit()
++
++
++def _reject(library, new_path, replaces, **ids):
++    return sync_module.sync_subtitles(video_path=library.video, srt_path=str(new_path), srt_lang="nl", forced=False,
++                                      hi=False, percent_score=95, job_id=3, downloaded_from=("someprovider", "new"),
++                                      replaces=replaces, **ids)
++
++
++@pytest.mark.parametrize("old_name", ["ep.nl.srt", "ep.nl.hi.srt"])
++def test_replaced_subtitles_come_back(library, old_name):
++    old, new = library.path / old_name, library.path / "ep.nl.srt"
++    ids = {"sonarrSeriesId": 1, "sonarrEpisodeId": 2}
++    _history(library, TableHistory, old, "old", 1, 320, 20, **ids)
++    _history(library, TableHistory, old, None, 5, None, 19, **ids)  # its own sync
++    _history(library, TableHistory, new, "new", 3, 342, 1, **ids)
++    new.write_bytes(NEW)
++
++    _reject(library, new, (str(old), OLD), sonarr_series_id=1, sonarr_episode_id=2)
++
++    assert {path.name: path.read_bytes() for path in library.path.glob("*.srt")} == {old_name: OLD}
++    assert library.indexed[-1] == (2, [old_name])
++    assert library.session.execute(select(TableBlacklist.subs_id)).scalars().all() == ["new"]
++
++    # the history ends with the restored subtitles, so that they can still be upgraded later on
++    last = library.session.execute(select(TableHistory).order_by(TableHistory.id.desc())).scalars().first()
++    assert (last.action, last.language, last.provider, last.subs_id, last.score, last.score_out_of, last.matched,
++            last.subtitles_path) == (1, "nl", "someprovider", "old", 320, 360, "['series']", str(old))
++    assert "restored" in last.description
++    with mock.patch.object(upgrade, "get_exclusion_clause", return_value=[]):
++        assert list(upgrade.get_upgradable_episode_subtitles()) == [last.id]
++
++
++def test_replaced_movie_subtitles_come_back(library):
++    srt = library.path / "ep.nl.srt"
++    _history(library, TableHistoryMovie, srt, "old", 6, None, 20, radarrId=5)
++    srt.write_bytes(NEW)
++
++    _reject(library, srt, (str(srt), OLD), radarr_id=5)
++
++    assert srt.read_bytes() == OLD
++    assert library.indexed[-1] == (5, ["ep.nl.srt"])
++    assert library.session.execute(select(TableBlacklistMovie.subs_id)).scalars().all() == ["new"]
++    last = library.session.execute(select(TableHistoryMovie).order_by(TableHistoryMovie.id.desc())).scalars().first()
++    assert (last.action, last.subs_id, last.score) == (6, "old", None)
++
++
++def test_replaced_subtitles_without_history_still_come_back(library):
++    srt = library.path / "ep.nl.srt"
++    srt.write_bytes(NEW)
++
++    _reject(library, srt, (str(srt), OLD), sonarr_series_id=1, sonarr_episode_id=2)
++
++    assert srt.read_bytes() == OLD
++    assert library.session.execute(select(TableHistory.action)).scalars().all() == [0]
++
++
++def test_a_file_that_is_there_already_is_not_overwritten(library):
++    old, new = library.path / "ep.nl.forced.srt", library.path / "ep.nl.srt"
++    old.write_bytes(b"kept by the upgrade")
++    new.write_bytes(NEW)
++
++    _reject(library, new, (str(old), OLD), sonarr_series_id=1, sonarr_episode_id=2)
++
++    assert {path.name: path.read_bytes() for path in library.path.glob("*.srt")} == {old.name: b"kept by the upgrade"}
++
++
++def test_first_download_is_only_deleted(library):
++    srt = library.path / "ep.nl.srt"
++    srt.write_bytes(NEW)
++
++    _reject(library, srt, None, sonarr_series_id=1, sonarr_episode_id=2)
++
++    assert not list(library.path.glob("*.srt"))
++
++
++def test_sync_of_a_replaced_download_leaves_its_replacement_alone(library, monkeypatch):
++    # the file already holds a newer download, whose own sync is still waiting
++    srt = library.path / "ep.nl.srt"
++    srt.write_bytes(NEW)
++    waiting = Job(4, "Syncing", "bazarr.subtitles.sync", "sync_subtitles", kwargs={"srt_path": str(srt)})
++    monkeypatch.setattr(sync_module.jobs_queue, "jobs_pending_queue", deque([waiting]))
++
++    _reject(library, srt, None, sonarr_series_id=1, sonarr_episode_id=2)
++
++    assert srt.read_bytes() == NEW
++    assert not library.session.execute(select(TableBlacklist.subs_id)).scalars().all()
++
++
++class _Video:
++    sonarrSeriesId, sonarrEpisodeId = 1, 2
++
++    def __init__(self, original_path):
++        self.original_path = original_path
++
++
++def _generate(monkeypatch, tmp_path, **kwargs):
++    from subtitles import download
++
++    video = _Video(str(tmp_path / "ep.mkv"))
++    subtitle = SimpleNamespace(provider_name="someprovider", id="new", format="srt", mods=None, matches=set(),
++                               language=Language("nld"), storage_path=None)
++
++    def save(*args, **kwargs):
++        subtitle.storage_path = str(tmp_path / "ep.nl.srt")
++        (tmp_path / "ep.nl.srt").write_bytes(NEW)
++        return [subtitle]
++
++    settings = mock.MagicMock()
++    settings.general.utf8_encode = settings.general.chmod_enabled = settings.general.single_language = False
++    settings.translator.translate_fallback_enabled = settings.embeddedsubtitles.prefer_embedded = False
++    pool = mock.MagicMock()
++    pool.return_value.providers = ["someprovider"]
++    process = mock.MagicMock()
++    for name, value in {
++        "settings": settings, "subliminal": mock.MagicMock(), "_get_pool": pool,
++        "save_subtitles": save, "process_subtitle": process,
++        "get_array_from": lambda *a, **k: [], "_get_language_obj": lambda *a, **k: [Language("nld")],
++        "get_profiles_list": lambda *a, **k: {"originalFormat": False, "items": []},
++        "_set_forced_providers": lambda *a, **k: None, "_get_scores": lambda *a, **k: (0, 100, {}),
++        "get_video": lambda *a, **k: video, "get_target_folder": lambda *a, **k: str(tmp_path),
++        "download_best_subtitles": lambda *a, **k: {video: [subtitle]},
++    }.items():
++        monkeypatch.setattr(download, name, value)
++    list(download.generate_subtitles(video.original_path, ["nl"], "English", None, "Show", "series", 1, **kwargs))
++    return process.call_args.kwargs["replaces"]
++
++
++@pytest.mark.parametrize("old_name", ["ep.nl.srt", "ep.nl.hi.srt"])
++def test_upgrade_hands_over_the_file_it_replaces(monkeypatch, tmp_path, old_name):
++    old = tmp_path / old_name
++    old.write_bytes(OLD)
++
++    replaces = _generate(monkeypatch, tmp_path, is_upgrade=True, previous_subtitles_to_delete=str(old))
++
++    assert replaces == (str(old), OLD)
++    assert [path.name for path in tmp_path.glob("*.srt")] == ["ep.nl.srt"]
++
++
++def test_upgrade_of_a_file_that_is_gone_hands_over_nothing(monkeypatch, tmp_path):
++    assert _generate(monkeypatch, tmp_path, is_upgrade=True,
++                     previous_subtitles_to_delete=str(tmp_path / "gone.srt")) is None
++
++
++def test_normal_download_hands_over_nothing(monkeypatch, tmp_path):
++    assert _generate(monkeypatch, tmp_path) is None
++
++
++def test_sync_job_receives_the_replaced_file(mocker):
++    sync = mocker.patch("subtitles.sync.sync_subtitles")
++    mocker.patch.object(processing, "settings").subsync.use_subsync = True
++    mocker.patch.object(processing, "database").execute.return_value.first.return_value = SimpleNamespace(
++        radarrId=42, imdbId="tt1", tmdbId=1)
++    for name in ("event_stream", "event_tracker", "_get_not_matched"):
++        mocker.patch.object(processing, name)
++    subtitle = SimpleNamespace(provider_name="someprovider", uploader=None, release_info=None, id="new", score=60,
++                               language=Language("nld"), storage_path="/media/Movie.nl.srt", matches=set())
++
++    processing.process_subtitle(subtitle, "movie", "English", "/media/Movie.mkv", 100, is_upgrade=True,
++                                replaces=("/media/Movie.nl.srt", OLD))
++
++    assert sync.call_args.kwargs["replaces"] == ("/media/Movie.nl.srt", OLD)
+diff --git a/tests/bazarr/test_subtitles_sync.py b/tests/bazarr/test_subtitles_sync.py
+index aeb9209..f19b6b7 100644
+--- a/tests/bazarr/test_subtitles_sync.py
++++ b/tests/bazarr/test_subtitles_sync.py
+@@ -297,3 +297,61 @@ def test_subsyncer_removes_partial_output_when_canceled(monkeypatch, tmp_path):
+     assert srt.read_text() == "original"
+     assert not (tmp_path / "episode.en.synced.srt").exists()
+     assert "history" not in captured
++
++
++class MismatchSubSyncer(FakeSubSyncer):
++    sync_result = None
++    fits_nothing = True
++
++
++def _reject(monkeypatch, subsyncer=MismatchSubSyncer, deleted=True, downloaded_from=("someprovider", "123"), hi=False,
++            **ids):
++    _patch_common(monkeypatch, subsyncer=subsyncer)
++    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_threshold", False)
++    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
++    calls = []
++
++    def delete_subtitles(**kwargs):
++        calls.append(("delete", kwargs))
++        return deleted
++
++    monkeypatch.setattr("subtitles.tools.delete.delete_subtitles", delete_subtitles)
++    monkeypatch.setattr("sonarr.blacklist.blacklist_log", lambda **kwargs: calls.append(("blacklist", kwargs)))
++    monkeypatch.setattr("radarr.blacklist.blacklist_log_movie", lambda **kwargs: calls.append(("blacklist", kwargs)))
++    result = sync_module.sync_subtitles(video_path="/media/video.mkv", srt_path="/media/video.nl.srt", srt_lang="nl",
++                                        forced=False, hi=hi, percent_score=86, job_id=3,
++                                        downloaded_from=downloaded_from, callback=lambda: calls.append(("callback",)),
++                                        **ids)
++    assert result is False or subsyncer is not MismatchSubSyncer
++    return calls
++
++
++def test_download_that_fits_nothing_is_deleted_and_blacklisted(monkeypatch):
++    calls = _reject(monkeypatch, sonarr_series_id=7, sonarr_episode_id=99)
++
++    assert calls == [
++        ("delete", {"media_type": "series", "language": "nl", "forced": False, "hi": False,
++                    "media_path": "/media/video.mkv", "subtitles_path": "/media/video.nl.srt", "sonarr_series_id": 7,
++                    "sonarr_episode_id": 99, "radarr_id": None}),
++        ("blacklist", {"sonarr_series_id": 7, "sonarr_episode_id": 99, "provider": "someprovider", "subs_id": "123",
++                       "language": "nl"}),
++        # Plex and the others are told afterwards
++        ("callback",),
++    ]
++
++
++def test_movie_download_that_fits_nothing_is_deleted_and_blacklisted(monkeypatch):
++    calls = _reject(monkeypatch, hi=True, radarr_id=42)
++
++    assert [call[0] for call in calls] == ["delete", "blacklist", "callback"]
++    assert calls[0][1]["media_type"] == "movie"
++    assert calls[1][1] == {"radarr_id": 42, "provider": "someprovider", "subs_id": "123", "language": "nl:hi"}
++
++
++@pytest.mark.parametrize("kwargs", [{"subsyncer": FakeSubSyncer}, {"downloaded_from": None}])
++def test_good_or_hand_picked_subtitles_are_kept(monkeypatch, kwargs):
++    assert _reject(monkeypatch, radarr_id=42, **kwargs) == [("callback",)]
++
++
++def test_subtitles_that_cannot_be_deleted_are_not_blacklisted(monkeypatch):
++    assert [call[0] for call in _reject(monkeypatch, radarr_id=42, deleted=False)] == ["delete", "callback"]

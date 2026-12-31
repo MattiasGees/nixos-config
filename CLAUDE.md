@@ -27,7 +27,7 @@ NIX_CONFIG="experimental-features = nix-command flakes" \
 - The `vmctl` and `conductor` inputs are **private** `git+ssh` repos. Evaluate as a user with GitHub SSH access, never as root — this is why `make switch` on Linux builds unprivileged and only uses sudo to activate.
 - `conductor` (the home dashboard) is pinned to a release tag (`?ref=refs/tags/vX.Y.Z`); `make update-conductor [TAG=…]` (`scripts/update-conductor.sh`) moves it, and `make switch NIXFLAGS="--override-input conductor '…'"` tries a branch without touching the pin. Its config template (the house layout) is in the conductor repo, `deploy/polaris.config.yaml.tpl`, not here: this repo is public. Runbook: `docs/polaris/conductor.md`.
 - The only flake check is `checks.x86_64-linux.polaris-zfs` (a NixOS VM test of `scripts/create-zfs-pools.sh`). No linter or formatter.
-- `.github/workflows/checks.yml` runs on PRs to `mattias`: evaluates every host but `desktop`, builds Caddy with its plugins, runs `polaris-zfs` and `scripts/check-secret-templates.sh`. CI must hold nothing that can reach a machine (no SSH keys, Tailscale auth, 1Password token, self-hosted runner or binary cache the machines pull from) and never deploys, so `make switch` stays the final check. Only the `polaris` job gets `FLAKE_INPUTS_TOKEN`.
+- `.github/workflows/checks.yml` runs on PRs to `mattias`: evaluates every host but `desktop`, builds Caddy with its plugins and the patched Bazarr, runs `polaris-zfs` and `scripts/check-secret-templates.sh`. CI must hold nothing that can reach a machine (no SSH keys, Tailscale auth, 1Password token, self-hosted runner or binary cache the machines pull from) and never deploys, so `make switch` stays the final check. Only the `polaris` job gets `FLAKE_INPUTS_TOKEN`.
 - `.github/workflows/flake-update.yml` opens a weekly flake-update PR, with the `FLAKE_UPDATE_PR_TOKEN` secret so that `checks.yml` runs on it. Its description comes from `scripts/flake-update.sh` (also behind `make update`): every enabled `services.<name>` with a `package` option on polaris, plus kernel/NVIDIA/ZFS/Docker/Nix (`scripts/service-versions.nix`), compared before and after the update. It only evaluates (no build), and a module that throws after the update shows up in the summary as a warning.
 - PRs target the `mattias` branch.
 
@@ -65,6 +65,7 @@ NixOS builders import `hardware/<name>.nix`, `machines/<name>.nix` and `machines
 
 ## Conventions and gotchas
 
+- **Bazarr is patched** (`modules/media/bazarr-*.patch`, together with LAPSE and a local translation model). Before updating Bazarr or touching those files, read `docs/polaris/bazarr.md`; test with `scripts/test-bazarr-patches.sh [version]` on a Mac.
 - **Overlays** live inline in `flake.nix` and apply only to the shared x86_64-linux `pkgs` (desktop, server, polaris): a few packages pinned to `nixpkgs-unstable`. Darwin, aarch64 hosts and standalone home-manager get un-overlaid `pkgs`. `overlays/` is unused.
 - **Secrets** on polaris come from 1Password at activation (`modules/server/op-secrets.nix`), rendered from the `*.tpl` files next to each module. Never put secrets in Nix strings — the store is world-readable.
 - **Live-edit symlinks:** many home-manager modules use `mkOutOfStoreSymlink` to `~/Documents/git/nixos-config/...`, so config edits apply without a rebuild — and break if the repo lives elsewhere.
