@@ -62,6 +62,13 @@ in
   services.prometheus.exporters.node.extraFlags = [
     "--collector.textfile.directory=${metricsDir}"
   ];
+  # StateDirectory only creates the directory on the job's first start, up to
+  # 5 minutes after a switch; until then node_exporter can't read it and the
+  # default NodeTextFileCollectorScrapeError fires (it has no `for:`).
+  # tmpfiles creates it at activation, before node-exporter restarts.
+  systemd.tmpfiles.rules = [
+    "d ${metricsDir} 0755 sonarr-id-match-import sonarr-id-match-import - -"
+  ];
   systemd.services.sonarr-id-match-import = {
     description = "Import Sonarr downloads blocked as matched to the series by ID";
     after = [ "sonarr.service" ];
