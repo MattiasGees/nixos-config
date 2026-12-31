@@ -9,6 +9,11 @@
     enable = true;
     dataDir = "/srv/fast/appdata/bazarr";
     settings.general.port = 6767;
+    # Lowest match score for series, in percent (Bazarr's default is 90). The
+    # right episode scores 86 without a matching release; that mostly means other
+    # timing, which LAPSE fixes (lapse.nix). Series, season and episode always
+    # have to match.
+    settings.general.minimum_score = 86;
   };
 
   # media = read /srv/media and write sidecar subtitles next to each video.
