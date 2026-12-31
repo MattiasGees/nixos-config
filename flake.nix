@@ -58,6 +58,12 @@
         flake = false;
       };
 
+      # Declarative partitioning, only for vega-temp (installed with nixos-anywhere).
+      disko = {
+        url = "github:nix-community/disko";
+        inputs.nixpkgs.follows = "nixpkgs";
+      };
+
       nixpkgs-wayland.inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -153,6 +159,13 @@
       nixosConfigurations.vega = mkServer "vega" rec {
          inherit home-manager user nixpkgs githubKeys system pkgs;
          lib = pkgs.lib;
+      };
+
+      # Rented server standing in for vega during its warranty repair.
+      nixosConfigurations.vega-temp = mkServer "vega-temp" rec {
+         inherit home-manager user nixpkgs githubKeys system pkgs;
+         lib = pkgs.lib;
+         extraModules = [ inputs.disko.nixosModules.disko ];
       };
 
       # Standalone home-manager configurations for non-NixOS systems
