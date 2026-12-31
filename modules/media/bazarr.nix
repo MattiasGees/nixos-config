@@ -10,15 +10,16 @@
     # The patches are for the translation fallback, which
     # subtitle-translation.nix turns on (details in the patches). The first is
     # TEMPORARY: the assert fails evaluation once nixpkgs ships those fixes;
-    # then drop it and the assert, but keep the other two.
+    # then drop it and the assert, but keep the others.
     package =
       assert lib.assertMsg (lib.versionOlder pkgs.bazarr.version "1.6.4")
-        "Bazarr 1.6.4 has the fixes in bazarr-translation-fallback.patch: remove that patch, keep the other two";
+        "Bazarr 1.6.4 has the fixes in bazarr-translation-fallback.patch: remove that patch, keep the others";
       pkgs.bazarr.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [
           ./bazarr-translation-fallback.patch
           ./bazarr-translation-reuse-source.patch
           ./bazarr-translation-sync.patch
+          ./bazarr-translation-after-rejections.patch
         ];
       });
     dataDir = "/srv/fast/appdata/bazarr";

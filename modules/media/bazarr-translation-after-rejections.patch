@@ -1,0 +1,149 @@
+Translate once two online subtitles have been rejected.
+
+Bazarr tries one online subtitle per search, every 6 hours, and only translates
+when a search finds none. With 20 matching subtitles that all turn out not to fit
+the video, the translation would take 5 days. So after two blacklisted subtitles
+for a video and language, translate the English file next to the video before
+searching online again. The upgrade job then tries the other subtitles while the
+translation is there. If the translation fails, the search goes on as usual.
+
+Not in upstream's development branch (checked 2026-12-31), so this has to stay
+after 1.6.4. Applies on top of bazarr-translation-sync.patch.
+
+diff --git a/bazarr/subtitles/download.py b/bazarr/subtitles/download.py
+index e2f95e7..c76d7a4 100644
+--- a/bazarr/subtitles/download.py
++++ b/bazarr/subtitles/download.py
+@@ -12,7 +12,7 @@ from subliminal_patch.core_persistent import download_best_subtitles
+ 
+ from app.config import settings, get_array_from
+ from app.database import (TableEpisodes, TableMovies, TableMissingSubtitles, database, select, get_profiles_list,
+-                          get_subtitles)
++                          get_subtitles, TableBlacklist, TableBlacklistMovie)
+ from app.jobs_queue import jobs_queue
+ from constants import HI_EXCLUDED
+ from utilities.path_mappings import path_mappings
+@@ -29,6 +29,9 @@ from .processing import process_subtitle
+ from .sync import sync_subtitles
+ from .tools.translate.main import translate_subtitles_file
+ 
++# After this many blacklisted subtitles for a video and language, translate before searching online again
++MAX_REJECTED_DOWNLOADS = 2
++
+ 
+ def _find_embedded_fallback_source(video, source_language, media_type):
+     """Find the indexed embedded track for the configured fallback source language."""
+@@ -99,6 +102,46 @@ def _translate_fallback_source(video_path, source_srt_file, from_lang, to_lang,
+     return translated_path
+ 
+ 
++def _translate_existing_fallback_source(video, path, language, to_lang, media_type, original_format, job_id):
++    """Translate the source subtitle next to the video. Returns None without one, otherwise if it was translated."""
++    from_lang = settings.translator.translate_fallback_source_language
++    existing_source = _find_existing_fallback_source(video, from_lang, media_type)
++    if not existing_source:
++        return None
++
++    try:
++        return bool(_translate_fallback_source(
++            video_path=path,
++            source_srt_file=existing_source,
++            from_lang=from_lang,
++            to_lang=to_lang,
++            forced=language.forced,
++            hi=language.hi,
++            media_type='episode' if media_type == 'series' else 'movie',
++            sonarr_series_id=getattr(video, 'sonarrSeriesId', None),
++            sonarr_episode_id=getattr(video, 'sonarrEpisodeId', None),
++            radarr_id=getattr(video, 'radarrId', None),
++            original_format=original_format in (1, "1", "True", True),
++            job_id=job_id))
++    except Exception:
++        logging.exception('BAZARR failed translating existing fallback subtitle')
++        return False
++
++
++def _count_rejected_downloads(video, language, media_type):
++    """Count the blacklisted subtitles of this video in this language, with or without HI."""
++    if media_type == 'series':
++        table, column, media_id = TableBlacklist, TableBlacklist.sonarr_episode_id, getattr(video, 'sonarrEpisodeId', None)
++    else:
++        table, column, media_id = TableBlacklistMovie, TableBlacklistMovie.radarr_id, getattr(video, 'radarrId', None)
++    if not media_id or language.forced:
++        return 0
++
++    # a custom language is logged with its own code (pb) or its IETF tag (pt-BR)
++    codes = {f'{code}{hi}' for code in (_profile_code2(language), language.basename) for hi in ('', ':hi')}
++    return len(database.execute(select(table.id).where(column == media_id, table.language.in_(codes))).all())
++
++
+ def _extract_and_translate_embedded_fallback(subtitles_id, video_path, from_lang, to_lang, forced, hi,
+                                              media_type, sonarr_series_id, sonarr_episode_id, radarr_id,
+                                              original_format, job_id=None):
+@@ -243,6 +286,23 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                     logging.debug(f"BAZARR found an embedded subtitle for "
+                                                   f"{parse_language_object(language)}; skipping external providers.")
+ 
++                        # An upgrade only looks for a better provider subtitle. A translation is never an upgrade of
++                        # the existing subtitle, so the fallback is not used.
++                        can_translate = (not is_upgrade and settings.translator.translate_fallback_enabled and
++                                         fallback_to_lang != settings.translator.translate_fallback_source_language)
++                        translated = None
++
++                        # Don't wait until every online subtitle has been tried and rejected. The upgrade job goes
++                        # through the others while the translation is there.
++                        if (can_translate and
++                                not (downloaded_subtitles and any(downloaded_subtitles.values())) and
++                                _count_rejected_downloads(video, language, media_type) >= MAX_REJECTED_DOWNLOADS):
++                            translated = _translate_existing_fallback_source(
++                                video, path, language, fallback_to_lang, media_type, original_format, job_id)
++                            if translated:
++                                saved_any = True
++                                continue
++
+                         if not (downloaded_subtitles and any(downloaded_subtitles.values())):
+                             downloaded_subtitles = download_best_subtitles(videos={video},
+                                                                            languages={language},
+@@ -252,36 +312,14 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                                                            use_original_format=original_format in (1, "1", "True", True),
+                                                                            fallback_allowed=fallback_allowed)
+ 
+-                        # An upgrade only looks for a better provider subtitle. A translation is never an upgrade of
+-                        # the existing subtitle, so the fallback is not used.
+-                        if (not is_upgrade and
+-                                not (downloaded_subtitles and any(downloaded_subtitles.values())) and
+-                                settings.translator.translate_fallback_enabled and
+-                                fallback_to_lang != settings.translator.translate_fallback_source_language):
++                        if can_translate and not (downloaded_subtitles and any(downloaded_subtitles.values())):
+                             # Translate the source subtitle that is already there. Downloading another one would
+                             # overwrite it and use up provider downloads.
+-                            existing_source = _find_existing_fallback_source(
+-                                video,
+-                                settings.translator.translate_fallback_source_language,
+-                                media_type)
+-                            if existing_source:
+-                                try:
+-                                    if _translate_fallback_source(
+-                                            video_path=path,
+-                                            source_srt_file=existing_source,
+-                                            from_lang=settings.translator.translate_fallback_source_language,
+-                                            to_lang=fallback_to_lang,
+-                                            forced=language.forced,
+-                                            hi=language.hi,
+-                                            media_type='episode' if media_type == 'series' else 'movie',
+-                                            sonarr_series_id=getattr(video, 'sonarrSeriesId', None),
+-                                            sonarr_episode_id=getattr(video, 'sonarrEpisodeId', None),
+-                                            radarr_id=getattr(video, 'radarrId', None),
+-                                            original_format=original_format in (1, "1", "True", True),
+-                                            job_id=job_id):
+-                                        saved_any = True
+-                                except Exception:
+-                                    logging.exception('BAZARR failed translating existing fallback subtitle')
++                            if translated is None:
++                                translated = _translate_existing_fallback_source(
++                                    video, path, language, fallback_to_lang, media_type, original_format, job_id)
++                            if translated is not None:
++                                saved_any = saved_any or translated
+                                 continue
+ 
+                             downloaded_subtitles = download_best_subtitles(

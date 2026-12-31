@@ -1,6 +1,7 @@
 # Subtitle translation for Bazarr with a local model: when no provider has a
 # good enough Dutch or Brazilian Portuguese subtitle, Bazarr translates the
-# English one through this llama.cpp server. Bazarr keeps looking for a real
+# English one through this llama.cpp server. It also does that once two online
+# ones have been rejected for bad timing. Bazarr keeps looking for a real
 # subtitle afterwards and replaces the translation when one appears.
 #
 # Needs the NVIDIA GPU, so it's imported from hardware/polaris-extra.nix and
