@@ -37,7 +37,7 @@ NIX_CONFIG="experimental-features = nix-command flakes" \
 |---|---|---|
 | `nixosConfigurations.desktop` | `lib/mksys.nix` | Hyprland + xremap + full GUI home-manager. **Currently doesn't evaluate** (bit-rotted: removed NixOS options, `waterfox` isn't in nixpkgs and no overlay provides it) |
 | `nixosConfigurations.server` / `server-arm64` | `lib/mkserver.nix` | Generic headless box; both use `hardware/server.nix` + `machines/server.nix` |
-| `nixosConfigurations.polaris` | `lib/mkserver.nix` | Home server (ZFS, media stack, self-hosted services). `extraModules` adds `hardware/polaris-extra.nix` (NVIDIA, ZFS pools), `modules/server/vmctl.nix`, and conductor (its flake's `nixosModules.default` + `modules/services/conductor.nix`) |
+| `nixosConfigurations.polaris` | `lib/mkserver.nix` | Home server (ZFS, media stack, self-hosted services). `extraModules` adds `hardware/polaris-extra.nix` (NVIDIA, the subtitle translation model, ZFS pools), `modules/server/vmctl.nix`, and conductor (its flake's `nixosModules.default` + `modules/services/conductor.nix`) |
 | `nixosConfigurations.polaris-vm` | `lib/mkserver.nix` | aarch64 throwaway VM of polaris: `machines/polaris-vm.nix` imports `polaris.nix` and overrides networking/hostname |
 | `nixosConfigurations.vega` | `lib/mkserver.nix` | Single-node k3s (GMKtec M6 Ultra) running k8s-config's vega flavour |
 | `nixosConfigurations.vega-temp` | `lib/mkserver.nix` | Temporary rented server standing in for vega. BIOS boot, RAID 0 declared with disko, installed with nixos-anywhere. On the public internet |
