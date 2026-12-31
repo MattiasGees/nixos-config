@@ -38,6 +38,11 @@ in
     disk.one = drive "/dev/sda";
     disk.two = drive "/dev/sdb";
 
+    # Reinstalling: check this array before rebooting out of the installer. Its
+    # newer kernel sets a header field (logical block size) on RAID 1 that 6.18
+    # rejects ("does not have a valid v1.2 superblock"), so /boot never appears.
+    # Fix, from a rescue system with an older kernel: recreate the array with
+    # `mdadm --create --assume-clean`, keeping its UUID and data offset.
     mdadm.boot = {
       type = "mdadm";
       level = 1;
@@ -45,6 +50,9 @@ in
         type = "filesystem";
         format = "ext4";
         mountpoint = "/boot";
+        # GRUB has already read /boot by the time it is mounted. Don't let a
+        # failed mount stop the boot in emergency mode, before SSH starts.
+        mountOptions = [ "defaults" "nofail" ];
       };
     };
 
