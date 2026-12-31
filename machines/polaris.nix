@@ -19,6 +19,7 @@
     ../modules/media/radarr.nix
     ../modules/media/prowlarr.nix
     ../modules/media/bazarr.nix
+    ../modules/media/lapse.nix
     ../modules/media/seerr.nix
     ../modules/media/immich.nix
     ../modules/services/miniflux.nix

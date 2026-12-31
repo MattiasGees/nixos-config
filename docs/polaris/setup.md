@@ -382,6 +382,7 @@ A new public service = one `ingress` line plus one `tunnel route dns`.
 | Subtitle translation | llama.cpp (Gemma 4 12B) on `127.0.0.1:8090`, used by Bazarr when no provider has a subtitle. It translates the `.en.srt` next to the video; only if there is none does it download one or take the track inside the video. Nix sets only Bazarr's port and the translator and upgrade settings (`modules/media/subtitle-translation.nix`, overriding the web UI); the rest is in Bazarr's own config in `/srv/fast/appdata/bazarr` (in the restic backup). To turn it off, set `translate_fallback_enabled = false`: deleting the line isn't enough, because Bazarr copies Nix values into its `config.yaml` |
 | App config | `/srv/fast/appdata/<app>` (fast NVMe mirror) |
 | Media roots | `/srv/media/{Series,Movies,Downloads}` (`media` group, setgid) |
+| Subtitle sync | Bazarr sends every subtitle it downloads to LAPSE, a Docker container on `127.0.0.1:8082` with read-only media (`modules/media/lapse.nix`, which overrides Bazarr's Audio Synchronization settings). To turn it off, set `use_subsync = false`: deleting the line isn't enough, because Bazarr copies Nix values into its `config.yaml` |
 
 See also: [updating.md](updating.md) (flake/Caddy/kernel updates),
 [bios-checklist.md](bios-checklist.md), and the backup runbooks
