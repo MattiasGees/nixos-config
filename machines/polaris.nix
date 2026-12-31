@@ -20,6 +20,7 @@
     ../modules/media/prowlarr.nix
     ../modules/media/bazarr.nix
     ../modules/media/lapse.nix
+    ../modules/media/subtitle-metrics.nix
     ../modules/media/seerr.nix
     ../modules/media/immich.nix
     ../modules/services/miniflux.nix
