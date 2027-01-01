@@ -20,6 +20,14 @@
   # /srv mountpoints stored in the pools themselves.
   boot.zfs.extraPools = [ "tank" "fast" "scratch" ];
 
+  # Cap the ZFS ARC at 32 GiB (of 64). Since OpenZFS 2.3 the Linux default is
+  # all RAM minus 1 GiB; at that size the kernel kept swapping process memory
+  # out (and back in) rather than waiting for the ARC to shrink. A kernel
+  # parameter applies whenever the module loads, initrd or not. To apply
+  # without rebooting:
+  #   echo 34359738368 | sudo tee /sys/module/zfs/parameters/zfs_arc_max
+  boot.kernelParams = [ "zfs.zfs_arc_max=34359738368" ];
+
   # Encrypted swap: a fresh random key each boot means no stable filesystem
   # UUID, so reference the GPT partlabel. Merges with generate-config's
   # `swapDevices = [ ]`.
