@@ -24,6 +24,7 @@
           ./bazarr-lapse-english-reference.patch
           ./bazarr-upgrade-old-translations.patch
           ./bazarr-translation-line-breaks.patch
+          ./bazarr-translation-capitals.patch
         ];
       });
     dataDir = "/srv/fast/appdata/bazarr";

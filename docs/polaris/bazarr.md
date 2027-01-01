@@ -47,6 +47,7 @@ patch says why it exists.
 | `bazarr-lapse-english-reference` | Second try against the English file, rejecting, undoing a rejected upgrade | Upstream does the same |
 | `bazarr-upgrade-old-translations` | Rechecks translations older than 30 days, one day a week, unless there is a subtitle somebody made or picked by hand | Upstream does the same |
 | `bazarr-translation-line-breaks` | Sends line breaks to the model as `<br>`, because it garbles `\N` | Upstream does the same |
+| `bazarr-translation-capitals` | Translates subtitles in capitals to normal case; keeps the English text of a line the model can't translate (at most 1 in 100) | Upstream does the same |
 
 ## Updating Bazarr
 
@@ -131,13 +132,19 @@ More detail is in `journalctl -u bazarr | grep BAZARR`, and Bazarr's History and
 | `restored the subtitles` | The new one of an upgrade was rejected, the old one is back |
 | `LAPSE left these subtitles untouched` | Not sure enough. Without `rejected` after it, the file stays as downloaded |
 | `LAPSE is not available` | Container down; Bazarr uses ffsubsync, which never rejects |
-| `failed translating` | Look at `journalctl -u llama-cpp` |
+| `failed translating` | Bazarr's own log (`/srv/fast/appdata/bazarr/log/bazarr.log`) has the full error; if the model did not answer, see `journalctl -u llama-cpp`. `Image based`: the only English track is made of images, so Bazarr needs an English `.srt` first |
+| `keeping its original text` | The model can't translate one line, so it stays in English |
 | `Permission denied` | The series folder isn't writable for the `media` group (`chmod g+w`), typical for series copied in by hand |
 
 What the nightly repair changed is in `journalctl -u subtitle-repair`.
 
 If many good subtitles of one series are rejected, check its English `.srt` first:
 that is the reference.
+
+Subtitles that stay missing without a message were probably skipped. Three weeks
+after the first failed search, Bazarr tries a video and language only once a week
+(Settings → Subtitles → Adaptive Searching), and **Search All** follows that too. The
+**Search** button on the page of a series or film doesn't.
 
 To turn parts off, set `subsync.use_subsync = false` (sync and rejecting) or
 `translator.translate_fallback_enabled = false` (translation).
