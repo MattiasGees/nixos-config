@@ -51,7 +51,7 @@
     };
   };
 
-  # ARC defaults to ~50% of RAM (~32 GB on polaris). To cap it (e.g. for VM
-  # headroom), add to the existing options line above, e.g.:
-  #   "options zfs zfs_txg_timeout=30 zfs_arc_max=17179869184" # 16 GiB
+  # ARC size is host-specific (it depends on RAM), so it isn't set here. Since
+  # OpenZFS 2.3 the Linux default is all RAM minus 1 GiB, not the old 50%.
+  # polaris caps it in hardware/polaris-extra.nix.
 }
