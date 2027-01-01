@@ -62,7 +62,8 @@ in
       # Also upgrade manually downloaded and translated subtitles.
       upgrade_manual = true;
       upgrade_frequency = 12; # hours
-      days_to_upgrade_subs = 30; # Bazarr's maximum
+      # Bazarr's maximum. Our patch keeps rechecking translations after that, weekly.
+      days_to_upgrade_subs = 30;
     };
   };
 

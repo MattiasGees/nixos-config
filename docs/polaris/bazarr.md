@@ -10,6 +10,7 @@ translation model. Read this before updating Bazarr or changing any of them.
 | Sync (LAPSE, Docker, bumped by Renovate) | `modules/media/lapse.nix` |
 | Translation (llama.cpp on the GPU), upgrade settings | `modules/media/subtitle-translation.nix` |
 | Metrics for the alerts and dashboards | `modules/media/subtitle-metrics.nix` |
+| Daily repair of broken symbols (`â™ª`) | `modules/media/subtitle-repair.nix` |
 | Everything else (providers, languages, keys) | Bazarr's web UI, stored in `/srv/fast/appdata/bazarr` |
 | Tests for the patches | inside each patch; run `scripts/test-bazarr-patches.sh` |
 
@@ -26,7 +27,11 @@ translation model. Read this before updating Bazarr or changing any of them.
 4. **Translate.** When a search finds nothing, or after two rejections for that
    video and language, the model translates the English subtitle.
 5. **Upgrade.** Every 12 hours, for 30 days, Bazarr looks for something better,
-   also for translations. If the new one is rejected, the old one comes back.
+   also for translations. After that it stops, except for translations: those it
+   rechecks one day a week. If the new one is rejected, the old one comes back.
+6. **Repair.** Every night `subtitle-repair` fixes symbols saved in the wrong
+   encoding, in every `.srt` outside a `Subs` folder. Bazarr does that itself for
+   downloads, but not for files that came with a release.
 
 ## The patches
 
@@ -40,6 +45,8 @@ patch says why it exists.
 | `bazarr-translation-sync` | Sends translations, and English files downloaded for them, through the sync | Upstream does the same |
 | `bazarr-translation-after-rejections` | Translates after two rejections (`MAX_REJECTED_DOWNLOADS`) | We stop rejecting or translating |
 | `bazarr-lapse-english-reference` | Second try against the English file, rejecting, undoing a rejected upgrade | Upstream does the same |
+| `bazarr-upgrade-old-translations` | Rechecks translations older than 30 days, one day a week, unless there is a subtitle somebody made or picked by hand | Upstream does the same |
+| `bazarr-translation-line-breaks` | Sends line breaks to the model as `<br>`, because it garbles `\N` | Upstream does the same |
 
 ## Updating Bazarr
 
@@ -126,6 +133,8 @@ More detail is in `journalctl -u bazarr | grep BAZARR`, and Bazarr's History and
 | `LAPSE is not available` | Container down; Bazarr uses ffsubsync, which never rejects |
 | `failed translating` | Look at `journalctl -u llama-cpp` |
 | `Permission denied` | The series folder isn't writable for the `media` group (`chmod g+w`), typical for series copied in by hand |
+
+What the nightly repair changed is in `journalctl -u subtitle-repair`.
 
 If many good subtitles of one series are rejected, check its English `.srt` first:
 that is the reference.
