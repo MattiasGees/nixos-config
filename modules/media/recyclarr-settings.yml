@@ -1,0 +1,13 @@
+# Recyclarr settings, linked to ~/.config/recyclarr/settings.yml by
+# home-manager (modules/media/recyclarr.nix). Recyclarr only reads it from its
+# config dir, which has to stay writable (state/ keeps the custom-format ID
+# cache), so the file is linked in instead of moving the config dir to /etc.
+#
+# Local custom formats: TRaSH-style JSON, referenced from recyclarr.yml by
+# trash_id like any guide CF. Absolute path, since relative ones resolve
+# against the config dir.
+resource_providers:
+  - name: local-radarr
+    type: custom-formats
+    path: /etc/recyclarr/custom-formats/radarr
+    service: radarr
