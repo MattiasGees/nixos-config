@@ -9,6 +9,7 @@ translation model. Read this before updating Bazarr or changing any of them.
 | Bazarr, its patches, the lowest match score | `modules/media/bazarr.nix`, `modules/media/bazarr-*.patch` |
 | Sync (LAPSE, Docker, bumped by Renovate) | `modules/media/lapse.nix` |
 | Translation (llama.cpp on the GPU), upgrade settings | `modules/media/subtitle-translation.nix` |
+| Metrics for the alerts and dashboards | `modules/media/subtitle-metrics.nix` |
 | Everything else (providers, languages, keys) | Bazarr's web UI, stored in `/srv/fast/appdata/bazarr` |
 | Tests for the patches | inside each patch; run `scripts/test-bazarr-patches.sh` |
 
@@ -59,7 +60,11 @@ patch that no longer applies fails the PR. CI doesn't run the tests.
    It compares Bazarr's own tests with and without the patches. Some fail
    without them too; only new failures count.
 4. Repair a patch that doesn't apply (below), and update this page.
-5. After `make switch`, check `journalctl -u bazarr` (see "Is it working?").
+5. Check that the tables and history actions `subtitle-metrics.py` reads are still
+   the same (`app/database.py`, `app/get_providers.py`). Its tests use a copy of
+   the tables, so they don't notice.
+6. After `make switch`, check `journalctl -u bazarr` and `-u subtitle-metrics`
+   (see "Is it working?").
 
 **Known for 1.6.4** (tried on 1.6.4-beta.16, 2026-12-31): without the first patch,
 the others apply except for two small parts:
@@ -107,7 +112,11 @@ In `patched/` every patch is a commit; after a patch that doesn't apply, it stop
 
 ## Is it working?
 
-`journalctl -u bazarr | grep BAZARR`, and Bazarr's History and Blacklist pages:
+Grafana has the dashboards "Polaris subtitles" and "Polaris subtitle translation".
+What each alert means: the Observability page in the wiki. The alerts are in
+k8s-config, `config/bases/polaris/prometheus-rules-subtitle*.yaml`.
+
+More detail is in `journalctl -u bazarr | grep BAZARR`, and Bazarr's History and Blacklist pages:
 
 | Message | Meaning |
 |---|---|
