@@ -19,6 +19,8 @@
 # - Caddy :9180 (media/caddy.nix): per-site request metrics.
 # - exportarr :9707 sonarr, :9708 radarr, :9710 prowlarr, :9712 bazarr: library,
 #   queue, health-check and indexer stats from each app's API.
+# - Textfile metrics written by jobs: Sonarr's ID-match import (media/sonarr.nix)
+#   and what Bazarr and LAPSE do with subtitles (media/subtitle-metrics.nix).
 # - postgres exporter :9187: the shared PostgreSQL cluster (postgresql.nix).
 # - App metrics enabled in the apps' own modules: Immich :9283/:9284
 #   (media/immich.nix), cloudflared :9181 (cloudflared.nix), the GPU :9835

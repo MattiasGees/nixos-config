@@ -25,6 +25,15 @@ jobs:
 
       - run: scripts/check-secret-templates.sh
 
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: python3 modules/media/test_subtitle_metrics.py
+
   # Hosts that don't need the private flake inputs, so no token. desktop is left
   # out on purpose: it doesn't evaluate (see CLAUDE.md).
   eval:
