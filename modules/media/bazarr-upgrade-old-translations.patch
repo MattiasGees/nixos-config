@@ -1,0 +1,165 @@
+Keep looking for a real subtitle after days_to_upgrade_subs, for translations.
+
+Bazarr stops looking for a better subtitle after days_to_upgrade_subs, at most 30
+days. A translation made from the English subtitle then stays forever, even when a
+real one appears later. So let the upgrade job include older translations too, but
+only one day a week, to spare the providers.
+
+Not in upstream's development branch (checked 2027-01-01).
+
+diff --git a/bazarr/subtitles/upgrade.py b/bazarr/subtitles/upgrade.py
+index e5bb1c4..f8eec85 100644
+--- a/bazarr/subtitles/upgrade.py
++++ b/bazarr/subtitles/upgrade.py
+@@ -291,6 +291,11 @@ def get_queries_condition_parameters():
+     return [minimum_timestamp, query_actions]
+ 
+ 
++def _is_due(timestamp, minimum_timestamp):
++    """Translations stay upgradable after days_to_upgrade_subs, but then only one day a week to spare the providers."""
++    return timestamp > minimum_timestamp or (minimum_timestamp - timestamp).days % 7 == 0
++
++
+ def parse_language_string(language_string):
+     if not isinstance(language_string, str):
+         return ['', "False", "False"]
+@@ -356,7 +361,7 @@ def get_upgradable_episode_subtitles(history_id_list=None):
+         .subquery()
+ 
+     upgradable_episodes_conditions = [(TableHistory.action.in_(query_actions)),
+-                                      (TableHistory.timestamp > minimum_timestamp),
++                                      or_(TableHistory.timestamp > minimum_timestamp, TableHistory.action == 6),
+                                       or_(and_(TableHistory.score.is_(None), TableHistory.action == 6),
+                                       (TableHistory.score < TableHistory.score_out_of - 3))]
+     upgradable_episodes_conditions += get_exclusion_clause('series')
+@@ -364,7 +369,8 @@ def get_upgradable_episode_subtitles(history_id_list=None):
+         select(TableHistory.id,
+                TableHistory.video_path,
+                TableHistory.language,
+-               TableHistory.upgradedFromId)
++               TableHistory.upgradedFromId,
++               TableHistory.timestamp)
+         .select_from(TableHistory)
+         .join(TableShows, onclause=TableHistory.sonarrSeriesId == TableShows.sonarrSeriesId)
+         .join(TableEpisodes, onclause=TableHistory.sonarrEpisodeId == TableEpisodes.sonarrEpisodeId)
+@@ -374,6 +380,7 @@ def get_upgradable_episode_subtitles(history_id_list=None):
+         .where(reduce(operator.and_, upgradable_episodes_conditions))
+         .order_by(TableHistory.timestamp.desc())) \
+         .all()
++    subtitles_to_upgrade = [x for x in subtitles_to_upgrade if _is_due(x.timestamp, minimum_timestamp)]
+     logging.debug(f"{len(subtitles_to_upgrade)} subtitles are candidates and we've selected the latest timestamp for "
+                   f"each of them.")
+ 
+@@ -438,7 +445,7 @@ def get_upgradable_movies_subtitles(history_id_list=None):
+         .subquery()
+ 
+     upgradable_movies_conditions = [(TableHistoryMovie.action.in_(query_actions)),
+-                                    (TableHistoryMovie.timestamp > minimum_timestamp),
++                                    or_(TableHistoryMovie.timestamp > minimum_timestamp, TableHistoryMovie.action == 6),
+                                     or_(and_(TableHistoryMovie.score.is_(None), TableHistoryMovie.action == 6),
+                                     (TableHistoryMovie.score < TableHistoryMovie.score_out_of - 3))]
+     upgradable_movies_conditions += get_exclusion_clause('movie')
+@@ -446,7 +453,8 @@ def get_upgradable_movies_subtitles(history_id_list=None):
+         select(TableHistoryMovie.id,
+                TableHistoryMovie.video_path,
+                TableHistoryMovie.language,
+-               TableHistoryMovie.upgradedFromId)
++               TableHistoryMovie.upgradedFromId,
++               TableHistoryMovie.timestamp)
+         .select_from(TableHistoryMovie)
+         .join(TableMovies, onclause=TableHistoryMovie.radarrId == TableMovies.radarrId)
+         .join(max_id_timestamp, onclause=and_(TableHistoryMovie.video_path == max_id_timestamp.c.video_path,
+@@ -455,6 +463,7 @@ def get_upgradable_movies_subtitles(history_id_list=None):
+         .where(reduce(operator.and_, upgradable_movies_conditions))
+         .order_by(TableHistoryMovie.timestamp.desc())) \
+         .all()
++    subtitles_to_upgrade = [x for x in subtitles_to_upgrade if _is_due(x.timestamp, minimum_timestamp)]
+     logging.debug(f"{len(subtitles_to_upgrade)} subtitles are candidates and we've selected the latest timestamp for "
+                   f"each of them.")
+ 
+diff --git a/tests/bazarr/test_upgrade_old_translations.py b/tests/bazarr/test_upgrade_old_translations.py
+new file mode 100644
+index 0000000..5d45a04
+--- /dev/null
++++ b/tests/bazarr/test_upgrade_old_translations.py
+@@ -0,0 +1,80 @@
++"""Translations stay upgradable after days_to_upgrade_subs, one day a week."""
++from datetime import datetime, timedelta
++
++import pytest
++
++from app.database import TableEpisodes, TableHistory, TableHistoryMovie, TableMovies, TableShows
++from subtitles import upgrade
++
++DELETED, DOWNLOADED, MANUAL, UPGRADED, SYNCED, TRANSLATED = 0, 1, 2, 3, 5, 6
++HOUR = 1 / 24
++
++
++@pytest.fixture(params=["series", "movie"])
++def history(request, memory_session, monkeypatch):
++    """Add a history event, and return the ids of the events that may be upgraded now."""
++    memory_session.add(TableShows(path="/tv/show", sonarrSeriesId=1, title="Show"))
++    memory_session.add(TableMovies(path="/video.mkv", radarrId=5, tmdbId="5", title="Movie"))
++    memory_session.commit()
++    memory_session.add(TableEpisodes(sonarrEpisodeId=2, sonarrSeriesId=1, path="/video.mkv", season=1, episode=1,
++                                     title="Pilot"))
++    memory_session.commit()
++    monkeypatch.setattr(upgrade, "database", memory_session)
++    monkeypatch.setattr(upgrade.settings.general, "upgrade_subs", True)
++    monkeypatch.setattr(upgrade.settings.general, "upgrade_manual", True)
++    monkeypatch.setattr(upgrade.settings.general, "days_to_upgrade_subs", 30)
++    if request.param == "series":
++        table, ids, upgradable = (TableHistory, {"sonarrSeriesId": 1, "sonarrEpisodeId": 2},
++                                  upgrade.get_upgradable_episode_subtitles)
++    else:
++        table, ids, upgradable = TableHistoryMovie, {"radarrId": 5}, upgrade.get_upgradable_movies_subtitles
++
++    def add(event_id, action, days_ago, language="nl"):
++        translated = action == TRANSLATED
++        memory_session.add(table(id=event_id, action=action, description="", video_path="/video.mkv",
++                                 language=language, score=None if translated else 320,
++                                 score_out_of=None if translated else 360,
++                                 timestamp=datetime.now() - timedelta(days=days_ago), **ids))
++        memory_session.commit()
++        return list(upgradable())
++
++    return add
++
++
++@pytest.mark.parametrize("days_ago", [HOUR, 12, 30 - HOUR])
++def test_recent_translation_is_always_upgradable(history, days_ago):
++    assert history(1, TRANSLATED, days_ago) == [1]
++
++
++@pytest.mark.parametrize("days_ago", [30 + HOUR, 31 - HOUR, 37 + HOUR, 30 + 7 * 52 + HOUR])
++def test_old_translation_is_upgradable_one_day_a_week(history, days_ago):
++    assert history(1, TRANSLATED, days_ago) == [1]
++
++
++@pytest.mark.parametrize("days_ago", [31 + HOUR, 37 - HOUR, 38 + HOUR])
++def test_old_translation_is_left_alone_on_the_other_days(history, days_ago):
++    assert history(1, TRANSLATED, days_ago) == []
++
++
++@pytest.mark.parametrize("action", [DOWNLOADED, MANUAL, UPGRADED])
++def test_old_download_is_not_upgradable(history, action):
++    assert history(1, action, 30 + HOUR) == []
++
++
++@pytest.mark.parametrize("action", [DELETED, DOWNLOADED, MANUAL, UPGRADED])
++def test_old_translation_that_has_been_replaced_or_deleted_is_not_upgradable(history, action):
++    history(1, TRANSLATED, 37 + HOUR)
++
++    assert history(2, action, 32) == []
++
++
++def test_sync_of_an_old_translation_keeps_it_upgradable(history):
++    history(1, TRANSLATED, 37 + HOUR)
++
++    assert history(2, SYNCED, 37) == [1]
++
++
++def test_old_translation_in_another_language_does_not_matter(history):
++    history(1, TRANSLATED, 37 + HOUR, language="pb")
++
++    assert history(2, DOWNLOADED, 35) == [1]

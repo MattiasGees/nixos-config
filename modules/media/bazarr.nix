@@ -7,7 +7,7 @@
 {
   services.bazarr = {
     enable = true;
-    # The last patch makes the sync with LAPSE (lapse.nix) stricter. The others are
+    # The lapse patch makes the sync with LAPSE (lapse.nix) stricter. The others are
     # for the translation fallback, which subtitle-translation.nix turns on.
     # Details in the patches. The first is TEMPORARY: the assert fails evaluation
     # once nixpkgs ships those fixes; then drop it and the assert, but keep the
@@ -22,6 +22,7 @@
           ./bazarr-translation-sync.patch
           ./bazarr-translation-after-rejections.patch
           ./bazarr-lapse-english-reference.patch
+          ./bazarr-upgrade-old-translations.patch
         ];
       });
     dataDir = "/srv/fast/appdata/bazarr";
