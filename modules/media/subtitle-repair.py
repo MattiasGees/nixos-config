@@ -16,7 +16,8 @@ import shutil
 import sys
 
 SYMBOLS = {"â™ª": "♪", "ÃƒÂ©": "é", "Ã©": "é", "Ã\u00ad": "í"}
-BROKEN = re.compile("|".join(SYMBOLS))
+# After a capital, "Ã" and a soft hyphen can be real: "AMANHÃ-", with the soft hyphen as a dash.
+BROKEN = re.compile("|".join(SYMBOLS).replace("Ã\u00ad", "(?<![A-ZÀ-Ü])Ã\u00ad"))
 
 
 def repair(path):
@@ -57,7 +58,7 @@ def main(roots):
                     errors.append(error)
                     continue
                 if count:
-                    print(f"repaired {path}: {count} symbols", flush=True)
+                    print(f"repaired {path!r}: {count} symbols", flush=True)  # !r: a name may not be valid UTF-8
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors else 0

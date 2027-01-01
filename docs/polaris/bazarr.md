@@ -45,7 +45,8 @@ patch says why it exists.
 | `bazarr-translation-sync` | Sends translations, and English files downloaded for them, through the sync | Upstream does the same |
 | `bazarr-translation-after-rejections` | Translates after two rejections (`MAX_REJECTED_DOWNLOADS`) | We stop rejecting or translating |
 | `bazarr-lapse-english-reference` | Second try against the English file, rejecting, undoing a rejected upgrade | Upstream does the same |
-| `bazarr-upgrade-old-translations` | Rechecks translations older than 30 days, one day a week | Upstream does the same |
+| `bazarr-upgrade-old-translations` | Rechecks translations older than 30 days, one day a week, unless there is a subtitle somebody made or picked by hand | Upstream does the same |
+| `bazarr-translation-line-breaks` | Sends line breaks to the model as `<br>`, because it garbles `\N` | Upstream does the same |
 
 ## Updating Bazarr
 

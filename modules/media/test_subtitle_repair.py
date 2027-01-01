@@ -43,7 +43,7 @@ class RepairTest(unittest.TestCase):
         status, output = self.run_repair()
         self.assertEqual(self.read(path), "♪ I will follow you ♪\nFIANCé, fiancé, aí\n")
         self.assertEqual(status, 0)
-        self.assertIn("ep.en.srt: 5", output)
+        self.assertIn("ep.en.srt': 5", output)
 
     def test_leaves_correct_text_alone(self):
         text = "É… AMANHÃ… ♪ Olá, você ♪ NÃO Ã™ â€”\n"
@@ -53,6 +53,23 @@ class RepairTest(unittest.TestCase):
         self.assertEqual(self.read(path), text)
         self.assertEqual(os.stat(path).st_ino, before.st_ino)
         self.assertEqual(os.stat(path).st_mtime_ns, before.st_mtime_ns)
+
+    def test_soft_hyphen_after_a_capital_is_not_an_accent(self):
+        path = self.write("ep.pt-BR.srt", "AMANHÃ\u00ad\n")
+        self.assertEqual(self.run_repair(), (0, ""))
+        self.assertEqual(self.read(path), "AMANHÃ\u00ad\n")
+
+    def test_logs_file_names_that_cannot_be_printed(self):
+        self.addCleanup(setattr, repair, "repair", repair.repair)
+        self.addCleanup(setattr, repair.os, "walk", os.walk)
+        # macOS doesn't allow such names on disk
+        repair.os.walk = lambda root, onerror: [(root, [], ["caf\udce9.srt", "x.srt"])]
+        repair.repair = lambda path: 1
+        output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(repair.main(["/library"]), 0)
+            output.flush()
+        self.assertEqual(output.buffer.getvalue().decode().count("repaired"), 2)
 
     def test_keeps_line_endings_byte_order_mark_and_mode(self):
         path = self.write("ep.en.srt", "\ufeff1\r\nâ™ª\r\n\n")

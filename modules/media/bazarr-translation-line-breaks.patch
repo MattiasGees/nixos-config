@@ -1,0 +1,89 @@
+Send line breaks to the translation model as <br> instead of \N.
+
+Bazarr sends the line breaks inside a subtitle as \N, and asks the model to keep
+them. Gemma 4 sometimes drops part of that, mostly in front of a capital: the saved
+subtitle then has HIM\INTO SURGERY on one line. That happened in 24 of the first
+2,555 lines (Grey's Anatomy, 2027-01-01). With <br> it didn't happen at all in the 8
+worst batches, and every line break was still there. Real line breaks were better
+than \N too, but the model still turned some of them into \N.
+
+Not in upstream's development branch (checked 2027-01-01).
+
+diff --git a/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py b/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py
+index dea736d..624ccad 100644
+--- a/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py
++++ b/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py
+@@ -368,7 +368,8 @@ class OpenAICompatibleTranslatorService:
+     def translate(self, job_id=None):
+         try:
+             subs = pysubs2.load(self.source_srt_file, encoding='utf-8')
+-            cues = [line.text for line in subs]
++            # \N is the line break of pysubs2. Models drop part of it, mostly in front of a capital: 'HIM\INTO SURGERY'.
++            cues = [line.text.replace('\\N', '<br>') for line in subs]
+             batch_size = max(1, int(self._setting('openai_batch_size', 12)))
+             lines = [i for i, cue in enumerate(cues) if cue.strip()]
+             jobs_queue.update_job_progress(job_id=job_id, progress_max=len(lines) or 1,
+@@ -378,7 +379,7 @@ class OpenAICompatibleTranslatorService:
+                 indices = lines[start:start + batch_size]
+                 translated = self._translate_batch([cues[i] for i in indices])
+                 for index, text in zip(indices, translated):
+-                    subs[index].text = text
++                    subs[index].text = re.sub(r' *(?:<br ?/?>|\n) *', r'\\N', text, flags=re.IGNORECASE)
+                 jobs_queue.update_job_progress(job_id=job_id, progress_value=start + len(indices))
+             os.makedirs(os.path.dirname(self.dest_srt_file) or '.', exist_ok=True)
+             subs.save(self.dest_srt_file)
+diff --git a/tests/bazarr/test_translation_line_breaks.py b/tests/bazarr/test_translation_line_breaks.py
+new file mode 100644
+index 0000000..98959d7
+--- /dev/null
++++ b/tests/bazarr/test_translation_line_breaks.py
+@@ -0,0 +1,49 @@
++"""The model gets and returns line breaks as <br>, and the saved subtitles have real ones."""
++import json
++
++import pytest
++
++from bazarr.subtitles.tools.translate.services import openai_compatible_translator
++
++SOURCE = ("1\n00:00:01,000 --> 00:00:02,000\nOR ARE YOU GOING TO GET HIM\nINTO SURGERY?\n\n"
++          "2\n00:00:03,000 --> 00:00:04,000\nHello.\n")
++
++
++@pytest.fixture
++def translate(mocker, tmp_path):
++    """Translate SOURCE with a model that gives these answers, and return the lines it was sent and the saved lines."""
++    def run(*answers):
++        module = openai_compatible_translator
++        mocker.patch.object(module, "jobs_queue")
++        mocker.patch.object(module, "create_process_result")
++        mocker.patch.object(module, "history_log")
++        mocker.patch.object(module, "add_translator_info")
++        content = json.dumps([{"id": i, "text": text} for i, text in enumerate(answers, start=1)])
++        post = mocker.patch.object(module.requests, "post")
++        post.return_value.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
++        for name, value in {"openai_base_url": "http://127.0.0.1/v1", "openai_model": "local-model"}.items():
++            mocker.patch.object(module.settings.translator, name, value, create=True)
++        source, dest = tmp_path / "in.srt", tmp_path / "out.srt"
++        source.write_text(SOURCE)
++        module.OpenAICompatibleTranslatorService(
++            source_srt_file=str(source), dest_srt_file=str(dest), to_lang="nld", media_type="episode",
++            sonarr_series_id=1, sonarr_episode_id=2, radarr_id=None, forced=False, hi=False, video_path="video.mkv",
++            from_lang="en", orig_to_lang="nl").translate(job_id=1)
++        sent = json.loads(post.call_args.kwargs["json"]["messages"][1]["content"])
++        return [cue["text"] for cue in sent], [block.split("\n", 2)[2].strip()
++                                               for block in dest.read_text().strip().split("\n\n")]
++
++    return run
++
++
++def test_line_breaks_are_sent_without_backslashes(translate):
++    sent, _ = translate("OF GA JE HEM<br>LATEN OPEREREN?", "Hallo.")
++
++    assert sent == ["OR ARE YOU GOING TO GET HIM<br>INTO SURGERY?", "Hello."]
++
++
++@pytest.mark.parametrize("line_break", ["<br>", "<BR>", "<br/>", "<br />", " <br> ", "\n", "\\N"])
++def test_every_kind_of_line_break_ends_up_as_a_real_one(translate, line_break):
++    _, saved = translate(f"OF GA JE HEM{line_break}NAAR DE OK BRENGEN?", "Hallo.")
++
++    assert saved == ["OF GA JE HEM\nNAAR DE OK BRENGEN?", "Hallo."]
