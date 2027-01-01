@@ -1,0 +1,20 @@
+{
+  "trash_id": "local-radarr-spanish-release-tag",
+  "trash_scores": {
+    "default": -10000
+  },
+  "trash_description": "Spanish tags Radarr's language parser doesn't know ([Esp], .ESP., SPA). Without this such releases parse as 'no language', Radarr falls back to the movie's original language, and the profile's 'Original' language check lets them through.",
+  "name": "Language: Spanish Tag",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "Esp/Spa tag",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": true,
+      "fields": {
+        "value": "\\[(?:esp|spa)\\]|\\b(?:19|20)\\d{2}\\b.*\\b(?:esp|spa)\\b"
+      }
+    }
+  ]
+}

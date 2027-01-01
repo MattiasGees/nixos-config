@@ -86,6 +86,28 @@ radarr:
       - trash_id: 64fb5f9858489bdac2af690e27c8f42f
 
     custom_formats:
+      # Original language only. The TRaSH profiles already require language
+      # "Original", but that check only sees languages Radarr can parse. Tags
+      # it doesn't know (e.g. "Digger (2026) [Bluray 1080p][Esp]", a Spanish-
+      # only LimeTorrents rip grabbed 2027-01-01) parse as "no language", and
+      # Radarr then assumes the movie's original language. Radarr doesn't check
+      # audio language on import either, so this has to stop the grab:
+      # -10000 is far below the profiles' minimum score of 0.
+      # - Language: Not Original: TRaSH's CF for everything the parser does know
+      #   (guards against a profile's language setting drifting to "Any").
+      # - Language: Spanish Tag: our own CF (recyclarr-custom-formats/radarr/)
+      #   for Spanish tags the parser misses.
+      - trash_ids:
+          - d6e9318c875905d6cfb5bee961afcea9 # Language: Not Original
+          - local-radarr-spanish-release-tag # Language: Spanish Tag
+        assign_scores_to:
+          - name: HD Bluray + WEB
+            score: -10000
+          - name: HD Bluray + WEB x265
+            score: -10000
+          - name: UHD Bluray + WEB
+            score: -10000
+
       # Size-first x265 on "HD Bluray + WEB x265" only: flip x265 (HD) from TRaSH's
       # default -10000 to +2000. NOTE: Radarr's x265 (HD) trash_id differs from
       # Sonarr's. The plain "HD Bluray + WEB" keeps TRaSH defaults (h264-first).
