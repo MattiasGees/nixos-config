@@ -8,6 +8,8 @@
   imports = [
     # NVIDIA RTX 3080 driver (x86_64-only, hence here).
     ../modules/server/nvidia.nix
+    # Local model for Bazarr's subtitle translation (needs the GPU).
+    ../modules/media/subtitle-translation.nix
   ];
 
   # ZFS requires a stable, unique host id: exactly 8 hex chars. Generate with:

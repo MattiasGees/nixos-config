@@ -1,0 +1,90 @@
+Sync translated subtitles, and the English ones downloaded for them.
+
+Bazarr syncs what it downloads in a separate job. The translation fallback
+skips that for its own files, and it can read a new English subtitle before that
+subtitle's sync has run, so the translation would keep the wrong timing. Not
+fixed upstream (checked 2026-12-31 on the development branch), so this has to
+stay after 1.6.4. Applies on top of bazarr-translation-reuse-source.patch.
+
+diff --git a/bazarr/subtitles/download.py b/bazarr/subtitles/download.py
+index 51edee2..e2f95e7 100644
+--- a/bazarr/subtitles/download.py
++++ b/bazarr/subtitles/download.py
+@@ -26,6 +26,7 @@ from app.get_providers import blacklist_subtitle
+ from .pool import update_pools, _get_pool, _get_embedded_pool
+ from .utils import get_video, _get_lang_obj, _get_scores, _set_forced_providers
+ from .processing import process_subtitle
++from .sync import sync_subtitles
+ from .tools.translate.main import translate_subtitles_file
+ 
+ 
+@@ -90,6 +91,11 @@ def _translate_fallback_source(video_path, source_srt_file, from_lang, to_lang,
+             store_subtitles(sonarr_episode_id)
+         else:
+             store_subtitles_movie(radarr_id)
++        # Sync it like a download. The translation has the timing its source had when it was read, and the source may
++        # still have been waiting for its own sync.
++        sync_subtitles(video_path=video_path, srt_path=translated_path, srt_lang=to_lang, forced=forced, hi=hi,
++                       percent_score=0, sonarr_series_id=sonarr_series_id, sonarr_episode_id=sonarr_episode_id,
++                       radarr_id=radarr_id)
+     return translated_path
+ 
+ 
+@@ -374,6 +380,17 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
+                                         fallback_to_lang != settings.translator.translate_fallback_source_language and
+                                         _profile_code2(subtitle.language) ==
+                                         settings.translator.translate_fallback_source_language):
++                                    # process_subtitle() isn't called for this file, so nothing else syncs it
++                                    sync_subtitles(
++                                        video_path=path,
++                                        srt_path=subtitle.storage_path,
++                                        srt_lang=settings.translator.translate_fallback_source_language,
++                                        forced=subtitle.language.forced,
++                                        hi=subtitle.language.hi,
++                                        percent_score=round(subtitle.score * 100 / max_score, 2) if max_score else 0,
++                                        sonarr_series_id=getattr(video, 'sonarrSeriesId', None),
++                                        sonarr_episode_id=getattr(video, 'sonarrEpisodeId', None),
++                                        radarr_id=getattr(video, 'radarrId', None))
+                                     try:
+                                         fallback_source = subtitle.storage_path
+                                         _translate_fallback_source(
+diff --git a/tests/bazarr/test_download_embedded_fallback.py b/tests/bazarr/test_download_embedded_fallback.py
+index d429fcf..0f51599 100644
+--- a/tests/bazarr/test_download_embedded_fallback.py
++++ b/tests/bazarr/test_download_embedded_fallback.py
+@@ -229,7 +229,7 @@ def test_generate_subtitles_translates_downloaded_source_fallback(mocker):
+         {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
+     ]
+     ctx.save.return_value = [
+-        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set()),
++        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set(), score=86),
+     ]
+     ctx.translate.return_value = "/media/Movie.fr.srt"
+ 
+@@ -409,7 +409,7 @@ def test_generate_subtitles_keeps_downloaded_source_when_translation_fails(mocke
+         {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
+     ]
+     ctx.save.return_value = [
+-        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set()),
++        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set(), score=86),
+     ]
+     ctx.translate.side_effect = RuntimeError("translation failed")
+ 
+@@ -437,7 +437,7 @@ def test_generate_subtitles_skips_fallback_when_target_is_source_language(mocker
+ def test_generate_subtitles_saves_same_language_provider_subtitle_without_translating(mocker):
+     ctx = _fallback_search(mocker)
+     mocker.patch("subtitles.download._get_language_obj", return_value={Language("eng")})
+-    subtitle = SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set())
++    subtitle = SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set(), score=86)
+     ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
+     ctx.save.return_value = [subtitle]
+ 
+@@ -489,7 +489,7 @@ def test_generate_subtitles_translates_downloaded_source_to_custom_language(mock
+         {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
+     ]
+     ctx.save.return_value = [
+-        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set()),
++        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set(), score=86),
+     ]
+ 
+     with caplog.at_level(logging.INFO):

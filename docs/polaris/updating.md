@@ -101,6 +101,12 @@ version the current Caddy uses — a mismatch fails at compile with
 `invalid composite literal type libdns.Record` (that's why we're on `v1.6.2`,
 which targets libdns v1). See the comments in `modules/media/caddy.nix`.
 
+## Bazarr (our own patches)
+
+`modules/media/bazarr.nix` patches Bazarr, so a new version can fail to evaluate
+(an assert says which patch to drop) or to build (a patch no longer applies). See
+[bazarr.md](bazarr.md) for what each patch does and how to test and repair them.
+
 ## Kernel & ZFS (read before updating)
 
 polaris pins `boot.kernelPackages = pkgs.linuxPackages` (the LTS-ish kernel, **not**
