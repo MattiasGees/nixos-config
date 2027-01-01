@@ -1,0 +1,67 @@
+"""Repair symbols that were saved in the wrong encoding in the .srt files next to the videos.
+
+Some releases ship subtitles with "â™ª" for "♪" or "fiancÃ©" for "fiancé". Bazarr
+repairs that in what it downloads, but not in files that come with a release
+(Sonarr's "Import Extra Files", or copied in by hand), and translations made from
+such a file get the same symbols.
+
+Only replaces sequences that can't be anything else: "É…" and "AMANHÃ…" look broken
+too, but are real Portuguese. Takes the folders to go through as arguments, and logs
+the files it changes. Skips "Subs" folders, so the originals of a release stay.
+"""
+
+import os
+import re
+import shutil
+import sys
+
+SYMBOLS = {"â™ª": "♪", "ÃƒÂ©": "é", "Ã©": "é", "Ã\u00ad": "í"}
+BROKEN = re.compile("|".join(SYMBOLS))
+
+
+def repair(path):
+    """Returns the number of symbols repaired."""
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+    except UnicodeDecodeError:  # another encoding, so not broken in this way
+        return 0
+    text, count = BROKEN.subn(lambda match: SYMBOLS[match[0]], text)
+    if count:
+        # A new file instead of writing into the old one: that can be a hard link
+        # to the download, and a crash halfway would leave half a subtitle.
+        tmp = f"{path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            shutil.copymode(path, tmp)
+            os.replace(tmp, path)
+        except OSError:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+    return count
+
+
+def main(roots):
+    errors = []
+    for root in roots:
+        for folder, folders, files in os.walk(root, onerror=errors.append):
+            folders[:] = [name for name in folders if name.lower() != "subs"]
+            for path in (os.path.join(folder, name) for name in sorted(files) if name.lower().endswith(".srt")):
+                if os.path.islink(path):
+                    continue
+                try:
+                    count = repair(path)
+                except OSError as error:
+                    errors.append(error)
+                    continue
+                if count:
+                    print(f"repaired {path}: {count} symbols", flush=True)
+    for error in errors:
+        print(error, file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

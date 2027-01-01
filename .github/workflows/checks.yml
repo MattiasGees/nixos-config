@@ -33,6 +33,7 @@ jobs:
           persist-credentials: false
 
       - run: python3 modules/media/test_subtitle_metrics.py
+      - run: python3 modules/media/test_subtitle_repair.py
 
   # Hosts that don't need the private flake inputs, so no token. desktop is left
   # out on purpose: it doesn't evaluate (see CLAUDE.md).
