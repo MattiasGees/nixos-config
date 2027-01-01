@@ -2,7 +2,8 @@
 # videos, once a day. Bazarr does that itself for what it downloads, but not for
 # files that come with a release: through "Import Extra Files" in Sonarr and
 # Radarr, or copied in by hand. The translation model copies them from an English
-# file, so those get repaired here too.
+# file, so those get repaired here too. In translations it also repairs line breaks
+# and italics that the model damaged.
 #
 # The log says what changed: journalctl -u subtitle-repair.
 # Tests: python3 modules/media/test_subtitle_repair.py
@@ -15,7 +16,7 @@ let
 in
 {
   systemd.services.subtitle-repair = {
-    description = "Repair broken symbols in subtitles";
+    description = "Repair broken symbols and line breaks in subtitles";
     unitConfig.RequiresMountsFor = library;
     serviceConfig = {
       Type = "oneshot";

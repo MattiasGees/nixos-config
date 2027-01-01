@@ -10,7 +10,7 @@ translation model. Read this before updating Bazarr or changing any of them.
 | Sync (LAPSE, Docker, bumped by Renovate) | `modules/media/lapse.nix` |
 | Translation (llama.cpp on the GPU), upgrade settings | `modules/media/subtitle-translation.nix` |
 | Metrics for the alerts and dashboards | `modules/media/subtitle-metrics.nix` |
-| Daily repair of broken symbols (`â™ª`) | `modules/media/subtitle-repair.nix` |
+| Daily repair of broken symbols (`â™ª`) and line breaks | `modules/media/subtitle-repair.nix` |
 | Everything else (providers, languages, keys) | Bazarr's web UI, stored in `/srv/fast/appdata/bazarr` |
 | Tests for the patches | inside each patch; run `scripts/test-bazarr-patches.sh` |
 
@@ -31,7 +31,8 @@ translation model. Read this before updating Bazarr or changing any of them.
    rechecks one day a week. If the new one is rejected, the old one comes back.
 6. **Repair.** Every night `subtitle-repair` fixes symbols saved in the wrong
    encoding, in every `.srt` outside a `Subs` folder. Bazarr does that itself for
-   downloads, but not for files that came with a release.
+   downloads, but not for files that came with a release. In translations it also
+   fixes line breaks and italics the model damaged (`hem\op`, `Ja.\i0}`).
 
 ## The patches
 
@@ -46,8 +47,8 @@ patch says why it exists.
 | `bazarr-translation-after-rejections` | Translates after two rejections (`MAX_REJECTED_DOWNLOADS`) | We stop rejecting or translating |
 | `bazarr-lapse-english-reference` | Second try against the English file, rejecting, undoing a rejected upgrade | Upstream does the same |
 | `bazarr-upgrade-old-translations` | Rechecks translations older than 30 days, one day a week, unless there is a subtitle somebody made or picked by hand | Upstream does the same |
-| `bazarr-translation-line-breaks` | Sends line breaks to the model as `<br>`, because it garbles `\N` | Upstream does the same |
-| `bazarr-translation-capitals` | Translates subtitles in capitals to normal case; keeps the English text of a line the model can't translate (at most 1 in 100) | Upstream does the same |
+| `bazarr-translation-line-breaks` | Sends line breaks and italics to the model as `<br>` and `<i>`, because it garbles `\N` and `{\i1}`; turns a backslash it still writes into a line break | Upstream does the same |
+| `bazarr-translation-capitals` | Translates subtitles in capitals to normal case, and asks again for lines that stay in capitals; keeps the English text of a line the model can't translate (at most 1 in 100) | Upstream does the same |
 
 ## Updating Bazarr
 

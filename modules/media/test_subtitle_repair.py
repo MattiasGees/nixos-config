@@ -54,6 +54,41 @@ class RepairTest(unittest.TestCase):
         self.assertEqual(os.stat(path).st_ino, before.st_ino)
         self.assertEqual(os.stat(path).st_mtime_ns, before.st_mtime_ns)
 
+    def translation(self, *lines):
+        cues = ["# Subtitles translated with gemma4-12b # ", *lines]
+        return "\n\n".join(f"{i}\n00:00:0{i},000 --> 00:00:0{i},900\n{cue}" for i, cue in enumerate(cues, start=1)) + "\n"
+
+    def test_repairs_line_breaks_and_italics_in_translations(self):
+        # left: what the model wrote (all seen on 2027-01-01)
+        for broken, fixed in [
+            ("Ik wou dat ik hem\\op een loopband kon krijgen.", "Ik wou dat ik hem\nop een loopband kon krijgen."),
+            ("Nu moet ik alleen nog\\>je controleren", "Nu moet ik alleen nog\nje controleren"),
+            ("ELA ESTAVA VAGANDO\\ Pelos corredores.", "ELA ESTAVA VAGANDO\nPelos corredores."),
+            ("NÃO EXISTE\\COISA QUE SEJA\\SUFICIENTE.", "NÃO EXISTE\nCOISA QUE SEJA\nSUFICIENTE."),
+            ("<i>De Heer roept u.\\i0}</i>", "<i>De Heer roept u.</i>"),
+            ("<i>Ja.\\i0</i>", "<i>Ja.</i>"),
+            ('<i>"Federico\'s vriend."\\</i>', '<i>"Federico\'s vriend."</i>'),
+            ("<i>Kumbaya.\nEen bonus?\\i\\i}</i>", "<i>Kumbaya.\nEen bonus?</i>"),
+            ("Dat was het.\\", "Dat was het."),
+        ]:
+            with self.subTest(broken):
+                path = self.write("ep.nl.srt", self.translation(broken, "Hallo."))
+                status, output = self.run_repair()
+                self.assertEqual(self.read(path), self.translation(fixed, "Hallo."))
+                self.assertEqual(status, 0)
+                self.assertIn("ep.nl.srt", output)
+
+    def test_keeps_positions_in_translations(self):
+        path = self.write("ep.nl.srt", self.translation("{\\an8}Boven", "{\\an8\\i1}Ook"))
+        self.assertEqual(self.run_repair(), (0, ""))
+        self.assertEqual(self.read(path), self.translation("{\\an8}Boven", "{\\an8\\i1}Ook"))
+
+    def test_leaves_backslashes_in_other_subtitles(self):
+        text = "1\n00:00:01,000 --> 00:00:02,000\nC:\\Users, AC\\DC\n"
+        path = self.write("ep.en.srt", text)
+        self.assertEqual(self.run_repair(), (0, ""))
+        self.assertEqual(self.read(path), text)
+
     def test_soft_hyphen_after_a_capital_is_not_an_accent(self):
         path = self.write("ep.pt-BR.srt", "AMANHÃ\u00ad\n")
         self.assertEqual(self.run_repair(), (0, ""))
