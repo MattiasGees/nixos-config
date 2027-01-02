@@ -14,15 +14,25 @@ episodes that were part of the grab, no import rejections, and no episode or
 movie that another file is already being imported for. Anything else stays
 blocked.
 
+Leftovers: a finished download that is only "not an upgrade" stays in the
+queue forever. It is removed with Ignore Download (no blocklisting, no new
+search; the torrent stays in the client), as is an ID-matched download whose
+files are all not upgrades or already imported. Downloads grabbed through
+Interactive Search are left for whoever grabbed them.
+
+Delay profile: with DELAY_PROFILE set (a JSON object), the fields it names are
+put back on the app's default delay profile whenever they differ.
+
 API: /api/v5 of Sonarr 5.0 and /api/v3 of Radarr 7 (the same endpoints their
 own UIs use).
 
 With METRICS_DIR set, every successful run ends by writing
 arr-queue-cleaner-<app>.prom there for node_exporter's textfile collector:
 the blocked downloads and skipped files (by reason) of the latest run, and
-running totals, read back from the previous file. Blocked and skipped are not
-totals because the same download is seen again on every run until it's dealt
-with. A failed run writes nothing, so the last-run timestamp goes stale.
+running totals (files imported, leftovers ignored), read back from the
+previous file. Blocked and skipped are not totals because the same download is
+seen again on every run until it's dealt with. A failed run writes nothing, so
+the last-run timestamp goes stale.
 """
 
 import collections
@@ -82,6 +92,7 @@ APP = APPS[APP_NAME]
 BASE_URL = os.environ.get("ARR_URL", APP["url"]).rstrip("/")
 DRY_RUN = os.environ.get("DRY_RUN", "") not in ("", "0")
 METRICS_DIR = os.environ.get("METRICS_DIR", "")
+DELAY_PROFILE = json.loads(os.environ.get("DELAY_PROFILE") or "{}")
 METRICS_FILE = f"arr-queue-cleaner-{APP_NAME}.prom"
 
 SKIP_REASONS = ("rejected", "other_title", "no_episodes", "not_in_grab", "no_quality", "already_claimed")
@@ -95,7 +106,8 @@ IGNORED = "arr_queue_cleaner_leftovers_ignored_total"
 # between them.
 METRICS = (
     (LAST_RUN, "gauge", "End of the last successful run."),
-    (BLOCKED, "gauge", "Completed queue items blocked as matched by ID, in the last run that imported."),
+    (BLOCKED, "gauge", "Completed queue items blocked as matched by ID, in the last run "
+     "not skipped for a busy ManualImport."),
     (SKIPPED, "gauge", "Files of those downloads skipped in that run, by reason."),
     (IMPORTED, "counter", "Files handed to the app's ManualImport."),
     (IGNORED, "counter", "Leftover queue items removed with Ignore Download."),
@@ -142,11 +154,77 @@ def blocked_by_id_match(item):
         return False
     if not item.get(APP["media_id"]) or not item.get("downloadId"):
         return False
+    return any(APP["block_message"] in message for message in status_messages(item))
+
+
+def status_messages(item):
+    return [m for status in item.get("statusMessages") or [] for m in status.get("messages") or [] if m]
+
+
+def is_leftover(item):
+    """Whether a queue item is finished and held back only as not an upgrade."""
+    if item.get("status") != "completed" or item.get("trackedDownloadStatus") != "warning":
+        return False
+    # Radarr leaves a single-file rejection in importPending.
+    if item.get("trackedDownloadState") not in ("importBlocked", "importPending"):
+        return False
+    # "Already imported" alone doesn't count, but may accompany a not-upgrade
+    # message (a season pack with some episodes imported).
+    messages = status_messages(item)
+    old_news = APP["not_upgrade"] + (APP["already_imported"],)
+    if not all(m.startswith(old_news) for m in messages):
+        return False
+    return any(m.startswith(APP["not_upgrade"]) for m in messages)
+
+
+def grabbed_interactively(item):
+    """Whether someone picked this download in Interactive Search."""
+    records = call("GET", "history", {
+        "downloadId": item["downloadId"],
+        "eventType": 1,  # grabbed
+        "page": 1,
+        "pageSize": 10,
+    })["records"]
     return any(
-        APP["block_message"] in message
-        for status in item.get("statusMessages") or []
-        for message in status.get("messages") or []
+        key.lower() == "releasesource" and value == "InteractiveSearch"
+        for record in records
+        for key, value in (record.get("data") or {}).items()
     )
+
+
+def ignore(item):
+    """Remove a queue item with Ignore Download, keeping it in the client."""
+    if DRY_RUN:
+        print("  dry run: not ignoring")
+        return
+    call("DELETE", f"queue/{item['id']}", APP["ignore_params"])
+    print("  removed from the queue (Ignore Download)")
+
+
+def ignore_unless_interactive(item, values):
+    """Ignore and count an item with nothing to upgrade. False if left alone."""
+    if grabbed_interactively(item):
+        print("  not an upgrade, but grabbed through Interactive Search: leaving it")
+        return False
+    ignore(item)
+    if not DRY_RUN:
+        values[series_key(IGNORED)] += 1
+    return True
+
+
+def enforce_delay_profile(declared):
+    """Put the declared fields back on the default delay profile if they differ."""
+    profile = call("GET", "delayprofile/1")
+    changed = {k: v for k, v in declared.items() if profile.get(k) != v}
+    if not changed:
+        return False
+    was = {k: profile.get(k) for k in changed}
+    if DRY_RUN:
+        print(f"dry run: not changing the delay profile from {was} to {changed}")
+    else:
+        call("PUT", "delayprofile/1", body={**profile, **declared})
+        print(f"delay profile changed from {was} to {changed}")
+    return True
 
 
 def queue_items():
@@ -260,7 +338,11 @@ def import_blocked(items, values):
     skipped = collections.Counter()
     for item in blocked:
         print(f"{item['title']} ({APP['media']} {item[APP['media_id']]}, {item['downloadId']}):")
-        files, item_skipped, _ = importable_files(item, claimed)
+        files, item_skipped, not_upgrade_only = importable_files(item, claimed)
+        # The app never gets to its own upgrade check on these, so their
+        # status messages can't make them leftovers.
+        if not_upgrade_only and ignore_unless_interactive(item, values):
+            continue
         skipped += item_skipped
         if not files:
             continue
@@ -328,6 +410,9 @@ def main():
     previous = read_metrics(path) if path else {}
     values = {series_key(n): previous.get(series_key(n), 0) for n in (IMPORTED, IGNORED)}
 
+    if DELAY_PROFILE:
+        enforce_delay_profile(DELAY_PROFILE)
+
     # Copying a 2160p episode off the seedbox takes ~10 minutes, and the queue
     # item stays importBlocked until the import finishes, so don't queue a
     # second import of the same files meanwhile. Asked before reading the
@@ -340,6 +425,10 @@ def main():
         values.update({s: v for s, v in previous.items() if s.startswith((BLOCKED, SKIPPED))})
     else:
         import_blocked(items, values)
+
+    for item in filter(is_leftover, items):
+        print(f"{item['title']} ({item['downloadId']}): not an upgrade")
+        ignore_unless_interactive(item, values)
 
     values[series_key(LAST_RUN)] = time.time()
     if path:
