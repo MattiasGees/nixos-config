@@ -32,7 +32,8 @@ translation model. Read this before updating Bazarr or changing any of them.
 6. **Repair.** Every night `subtitle-repair` fixes symbols saved in the wrong
    encoding, in every `.srt` outside a `Subs` folder. Bazarr does that itself for
    downloads, but not for files that came with a release. In translations it also
-   fixes line breaks and italics the model damaged (`hem\op`, `Ja.\i0}`).
+   fixes line breaks and italics the model damaged (`hem\op`, `Ja.\i0}`), and gives
+   "não" and "nenhum" the N back that such a line break can cost.
 
 ## The patches
 
