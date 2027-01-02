@@ -18,7 +18,10 @@ Leftovers: a finished download that is only "not an upgrade" stays in the
 queue forever. It is removed with Ignore Download (no blocklisting, no new
 search; the torrent stays in the client), as is an ID-matched download whose
 files are all not upgrades or already imported. Downloads grabbed through
-Interactive Search are left for whoever grabbed them.
+Interactive Search are left for whoever grabbed them. A rejection saying
+"AfterRename:" doesn't count as not an upgrade: the release title scored as an
+upgrade and only the renamed file lost a custom format, so ignoring it would
+hide a naming misconfiguration while the app re-grabs such releases.
 
 Delay profile: with DELAY_PROFILE set (a JSON object), the fields it names are
 put back on the app's default delay profile whenever they differ.
@@ -41,6 +44,7 @@ import math
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -161,6 +165,15 @@ def status_messages(item):
     return [m for status in item.get("statusMessages") or [] for m in status.get("messages") or [] if m]
 
 
+def is_old_news(message):
+    """Whether a rejection only says there's nothing here to upgrade."""
+    # "... AfterRename: ... even though BeforeRename: ... did." starts like the
+    # plain Custom Format rejection but needs a human (see the top).
+    if "AfterRename:" in message:
+        return False
+    return message.startswith(APP["not_upgrade"] + (APP["already_imported"],))
+
+
 def is_leftover(item):
     """Whether a queue item is finished and held back only as not an upgrade."""
     if item.get("status") != "completed" or item.get("trackedDownloadStatus") != "warning":
@@ -171,8 +184,7 @@ def is_leftover(item):
     # "Already imported" alone doesn't count, but may accompany a not-upgrade
     # message (a season pack with some episodes imported).
     messages = status_messages(item)
-    old_news = APP["not_upgrade"] + (APP["already_imported"],)
-    if not all(m.startswith(old_news) for m in messages):
+    if not all(is_old_news(m) for m in messages):
         return False
     return any(m.startswith(APP["not_upgrade"]) for m in messages)
 
@@ -193,12 +205,23 @@ def grabbed_interactively(item):
 
 
 def ignore(item):
-    """Remove a queue item with Ignore Download, keeping it in the client."""
+    """Remove a queue item with Ignore Download, keeping it in the client.
+
+    False if nothing was removed: a dry run, or the item was already gone.
+    """
     if DRY_RUN:
         print("  dry run: not ignoring")
-        return
-    call("DELETE", f"queue/{item['id']}", APP["ignore_params"])
+        return False
+    try:
+        call("DELETE", f"queue/{item['id']}", APP["ignore_params"])
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        # Removed by someone else since the queue was read.
+        print("  already gone from the queue")
+        return False
     print("  removed from the queue (Ignore Download)")
+    return True
 
 
 def ignore_unless_interactive(item, values):
@@ -206,8 +229,7 @@ def ignore_unless_interactive(item, values):
     if grabbed_interactively(item):
         print("  not an upgrade, but grabbed through Interactive Search: leaving it")
         return False
-    ignore(item)
-    if not DRY_RUN:
+    if ignore(item):
         values[series_key(IGNORED)] += 1
     return True
 
@@ -266,14 +288,13 @@ def importable_files(item, claimed):
 
     files = []
     skipped = collections.Counter()
-    old_news = APP["not_upgrade"] + (APP["already_imported"],)
     not_upgrade_only = bool(candidates)
     for c in candidates:
         name = c.get("relativePath") or c.get("path")
         episode_ids = [e["id"] for e in c.get("episodes") or []]
         claims = set(episode_ids) if sonarr else {media_id}
         reasons = [str(r.get(APP["rejection_field"])) for r in c.get("rejections") or []]
-        not_upgrade_only &= bool(reasons) and all(r.startswith(old_news) for r in reasons)
+        not_upgrade_only &= bool(reasons) and all(is_old_news(r) for r in reasons)
         reason = "rejected"
         if not reasons:
             if (c.get(APP["media"]) or {}).get("id") != media_id:
