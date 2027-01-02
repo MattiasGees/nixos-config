@@ -7,6 +7,8 @@ temperature or a repetition penalty. Bazarr then threw the whole translation awa
 every search (Grey's Anatomy S06E21, 2027-01-01). When most letters in the file are
 capitals, the prompt now asks for normal sentence case, before and after the lines:
 asked only before them, the model sometimes still answered in capitals in Portuguese.
+Lines that still come back in capitals (about 1 in 20) are sent once more, in sentence
+case: in all lower case, the model answers without any capitals.
 
 If the model still can't do a single cue, that cue keeps its English text. More than
 1 in 100 of those fail the translation as before, so a broken model doesn't save
@@ -15,7 +17,7 @@ English subtitles as Dutch ones.
 Not in upstream's development branch (checked 2027-01-01).
 
 diff --git a/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py b/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py
-index 624ccad..896a08e 100644
+index 92bb62d..8d2c251 100644
 --- a/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py
 +++ b/bazarr/subtitles/tools/translate/services/openai_compatible_translator.py
 @@ -166,7 +166,7 @@ def _validate_redirect(response: requests.Response, **kwargs: object) -> request
@@ -50,7 +52,25 @@ index 624ccad..896a08e 100644
          ],
          'temperature': 0.1,
          'max_tokens': max(512, len(cues) * 128),
-@@ -310,6 +317,10 @@ class OpenAICompatibleTranslatorService:
+@@ -306,6 +313,17 @@ def _from_html(text):
+     return re.sub(r'<(/?)([ius])>', lambda tag: f"{{\\{tag[2].lower()}{0 if tag[1] else 1}}}", text, flags=re.IGNORECASE)
+ 
+ 
++def _is_in_capitals(text):
++    letters = re.sub(r'<[^>]*>', '', text)
++    return sum(map(str.isupper, letters)) > sum(map(str.islower, letters))
++
++
++def _to_sentence_case(cues):
++    """A capital only at the start of a sentence, which can go on in the next cue."""
++    text = '\0'.join(cues).lower()
++    return re.sub(r'(?:^|[.?!:)]|--(?=\0))(?:<[^>]*>|[^\w<])*\w', lambda start: start[0][:-1] + start[0][-1].upper(), text).split('\0')
++
++
+ class OpenAICompatibleTranslatorService:
+     """Translate subtitle cues through an OpenAI Chat Completions-compatible endpoint."""
+ 
+@@ -325,6 +343,10 @@ class OpenAICompatibleTranslatorService:
          self.orig_to_lang = orig_to_lang
          # Endpoint features learned from earlier batches of this job, so each batch does not re-probe them.
          self._endpoint_capabilities: dict[str, bool] = {}
@@ -61,7 +81,7 @@ index 624ccad..896a08e 100644
  
      @staticmethod
      def _setting(name, default):
-@@ -333,6 +344,7 @@ class OpenAICompatibleTranslatorService:
+@@ -348,6 +370,7 @@ class OpenAICompatibleTranslatorService:
              to_lang=self.to_lang,
              retry_instruction=retry_instruction,
              capabilities=self._endpoint_capabilities,
@@ -69,7 +89,7 @@ index 624ccad..896a08e 100644
          )
  
      def _translate_batch(self, cues: list[str]) -> list[str]:
-@@ -359,7 +371,11 @@ class OpenAICompatibleTranslatorService:
+@@ -374,24 +397,46 @@ class OpenAICompatibleTranslatorService:
              return self._request_with_retry(cues, retry_instruction=retry_instruction)
          except InvalidTranslationResponseError:
              if len(cues) <= 1:
@@ -82,22 +102,47 @@ index 624ccad..896a08e 100644
  
          midpoint = len(cues) // 2
          logger.warning('Translator still returned an invalid response; retrying as smaller batches')
-@@ -372,6 +388,9 @@ class OpenAICompatibleTranslatorService:
-             cues = [line.text.replace('\\N', '<br>') for line in subs]
+         return self._translate_batch(cues[:midpoint]) + self._translate_batch(cues[midpoint:])
+ 
++    def _redo_capitals(self, cues, translated):
++        """Ask once more for the cues that came back in capitals, in sentence case so the model doesn't copy them."""
++        again = [i for i, text in enumerate(translated) if _is_in_capitals(text)]
++        if again:
++            cues = _to_sentence_case(cues)
++            try:
++                redone = self._request_with_retry([cues[i] for i in again])
++            except InvalidTranslationResponseError:
++                return translated
++            for i, text in zip(again, redone):
++                if not _is_in_capitals(text):
++                    translated[i] = text
++        return translated
++
+     def translate(self, job_id=None):
+         try:
+             subs = pysubs2.load(self.source_srt_file, encoding='utf-8')
+             cues = [_to_html(line.text) for line in subs]
              batch_size = max(1, int(self._setting('openai_batch_size', 12)))
              lines = [i for i, cue in enumerate(cues) if cue.strip()]
-+            letters = ''.join(cues).replace('<br>', '')
-+            self._in_capitals = sum(map(str.isupper, letters)) > sum(map(str.islower, letters))
++            self._in_capitals = _is_in_capitals(''.join(cues))
 +            self._untranslated_allowed = len(lines) // 100
              jobs_queue.update_job_progress(job_id=job_id, progress_max=len(lines) or 1,
                                             progress_message=self.source_srt_file)
              for start in range(0, len(lines), batch_size):
+                 jobs_queue.raise_if_cancel_requested(job_id)
+                 indices = lines[start:start + batch_size]
+                 translated = self._translate_batch([cues[i] for i in indices])
++                if self._in_capitals:
++                    translated = self._redo_capitals([cues[i] for i in indices], translated)
+                 for index, text in zip(indices, translated):
+                     subs[index].text = _from_html(text)
+                 jobs_queue.update_job_progress(job_id=job_id, progress_value=start + len(indices))
 diff --git a/tests/bazarr/test_translation_capitals_and_stuck_lines.py b/tests/bazarr/test_translation_capitals_and_stuck_lines.py
 new file mode 100644
-index 0000000..941d19b
+index 0000000..52f07a8
 --- /dev/null
 +++ b/tests/bazarr/test_translation_capitals_and_stuck_lines.py
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,107 @@
 +"""Subtitles in capitals are translated to normal case, and one line the model can't do doesn't cost the whole file."""
 +import pytest
 +
@@ -108,15 +153,18 @@ index 0000000..941d19b
 +
 +@pytest.fixture
 +def translate(mocker, tmp_path):
-+    """Translate these lines with a model that never finishes the stuck ones, and return the prompts and saved lines."""
-+    def run(lines, stuck=()):
++    """Translate these lines and return the prompts and the saved lines. The model never finishes the stuck lines, and
++    answers the shouted ones in capitals."""
++    def run(lines, stuck=(), shouted=()):
 +        prompts = []
 +
 +        def post(url, json=None, **kwargs):
 +            system, user = (message["content"] for message in json["messages"])
 +            cues, end = module.json.JSONDecoder().raw_decode(user)
 +            prompts.append((system, user[end:]))
-+            answer = module.json.dumps([{"id": cue["id"], "text": f"nl {cue['text']}"} for cue in cues])
++            answer = module.json.dumps([
++                {"id": cue["id"], "text": f"nl {cue['text'].lower() if cue['text'].replace('<br>', ' ').isupper() else cue['text']}"
++                 if cue["text"] not in shouted else f"NL {cue['text'].upper()}"} for cue in cues])
 +            reason = "length" if any(cue["text"].replace("<br>", "\n") in stuck for cue in cues) else "stop"
 +            response = mocker.Mock(status_code=200)
 +            response.json.return_value = {"choices": [{"finish_reason": reason, "message": {"content": answer}}]}
@@ -177,16 +225,41 @@ index 0000000..941d19b
 +    with pytest.raises(module.InvalidTranslationResponseError):
 +        translate(lines, stuck=["Line 3", "Line 50"])
 +    assert not (tmp_path / "out.srt").exists()
++
++
++def test_lines_that_come_back_in_capitals_are_asked_again_in_sentence_case(translate):
++    lines = ["WE LOST HIM,", "AND I HAVE TO CALL", "HIS WIFE. IS THAT\nHER--", "(SIGHS) DR. YANG?\n- <i>YES?</i>"]
++    prompts, saved = translate(lines, shouted=["WE LOST HIM,", *(line.replace("\n", "<br>") for line in lines[2:])])
++
++    # a sentence can go on in the next line; in all lower case, the model answers without any capitals
++    assert saved == ["nl We lost him,", "nl and i have to call", "nl his wife. Is that\nher--",
++                     "nl (Sighs) Dr. Yang?\n- <i>Yes?</i>"]
++    assert len(prompts) == 2
++    assert all(CASE in before and CASE in after for before, after in prompts)
++
++
++@pytest.mark.parametrize("shouted, stuck", [(["MRI?", "Mri?"], []), (["MRI?"], ["Mri?"])])
++def test_the_first_translation_stays_when_asking_again_does_not_help(translate, shouted, stuck):
++    _, saved = translate(["MRI?", "THIS IS A LINE"], shouted=shouted, stuck=stuck)
++
++    assert saved == ["NL MRI?", "nl this is a line"]
++
++
++def test_capitals_in_other_subtitles_are_not_asked_again(translate):
++    prompts, saved = translate(["MAYDAY! MAYDAY!", "We'll call your husband.", "Dr. Yang?"], shouted=["MAYDAY! MAYDAY!"])
++
++    assert saved == ["NL MAYDAY! MAYDAY!", "nl We'll call your husband.", "nl Dr. Yang?"]
++    assert len(prompts) == 1
 diff --git a/tests/bazarr/test_translation_line_breaks.py b/tests/bazarr/test_translation_line_breaks.py
-index 98959d7..9b65dfc 100644
+index e37748c..6968874 100644
 --- a/tests/bazarr/test_translation_line_breaks.py
 +++ b/tests/bazarr/test_translation_line_breaks.py
 @@ -29,7 +29,7 @@ def translate(mocker, tmp_path):
              source_srt_file=str(source), dest_srt_file=str(dest), to_lang="nld", media_type="episode",
              sonarr_series_id=1, sonarr_episode_id=2, radarr_id=None, forced=False, hi=False, video_path="video.mkv",
              from_lang="en", orig_to_lang="nl").translate(job_id=1)
--        sent = json.loads(post.call_args.kwargs["json"]["messages"][1]["content"])
-+        sent = json.loads(post.call_args.kwargs["json"]["messages"][1]["content"].split("\n\n")[0])
+-        sent = json.loads(post.call_args_list[0].kwargs["json"]["messages"][1]["content"])
++        sent = json.loads(post.call_args_list[0].kwargs["json"]["messages"][1]["content"].split("\n\n")[0])
          return [cue["text"] for cue in sent], [block.split("\n", 2)[2].strip()
                                                 for block in dest.read_text().strip().split("\n\n")]
  
