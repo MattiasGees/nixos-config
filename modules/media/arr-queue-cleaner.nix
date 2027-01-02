@@ -59,8 +59,6 @@ in
   # tmpfiles creates it at activation, before node-exporter restarts.
   systemd.tmpfiles.rules = [
     "d ${metricsDir} 0755 arr-queue-cleaner arr-queue-cleaner - -"
-    # Left over from sonarr-id-match-import, this job's predecessor.
-    "R /var/lib/sonarr-id-match-import - - - - -"
   ];
 
   systemd.services = eachApp (app: { delayProfile }: {
