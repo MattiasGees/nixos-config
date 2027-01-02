@@ -18,7 +18,7 @@ in
   services.prometheus.exporters.node.extraFlags = [
     "--collector.textfile.directory=${metricsDir}"
   ];
-  # Has to exist before node_exporter restarts; see sonarr.nix.
+  # Has to exist before node_exporter restarts; see arr-queue-cleaner.nix.
   systemd.tmpfiles.rules = [ "d ${metricsDir} 0755 bazarr bazarr - -" ];
 
   systemd.services.subtitle-metrics = {

@@ -17,6 +17,7 @@
     ../modules/media/plex.nix
     ../modules/media/sonarr.nix
     ../modules/media/radarr.nix
+    ../modules/media/arr-queue-cleaner.nix
     ../modules/media/prowlarr.nix
     ../modules/media/bazarr.nix
     ../modules/media/lapse.nix
