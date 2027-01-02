@@ -106,8 +106,9 @@ BLOCKED = "arr_queue_cleaner_blocked_downloads"
 SKIPPED = "arr_queue_cleaner_files_skipped"
 IMPORTED = "arr_queue_cleaner_files_imported_total"
 IGNORED = "arr_queue_cleaner_leftovers_ignored_total"
-# node_exporter merges both apps' files, so HELP and TYPE must not differ
-# between them.
+# HELP and TYPE must stay identical in both apps' files: node_exporter merges
+# the files into one metric family and, if they differ, drops it and sets
+# node_textfile_scrape_error (NodeTextFileCollectorScrapeError has no `for:`).
 METRICS = (
     (LAST_RUN, "gauge", "End of the last successful run."),
     (BLOCKED, "gauge", "Completed queue items blocked as matched by ID, in the last run "
@@ -176,6 +177,10 @@ def is_old_news(message):
 
 def is_leftover(item):
     """Whether a queue item is finished and held back only as not an upgrade."""
+    # With an empty downloadId the app drops the history filter, so
+    # grabbed_interactively would read other downloads' grabs.
+    if not (item.get("downloadId") or "").strip():
+        return False
     if item.get("status") != "completed" or item.get("trackedDownloadStatus") != "warning":
         return False
     # Radarr leaves a single-file rejection in importPending.
@@ -224,11 +229,16 @@ def ignore(item):
     return True
 
 
-def ignore_unless_interactive(item, values):
-    """Ignore and count an item with nothing to upgrade. False if left alone."""
+def ignore_unless_interactive(item, values, why):
+    """Ignore and count an item with nothing to upgrade. False if left alone.
+
+    why holds the rejections that qualified it, printed one per line.
+    """
     if grabbed_interactively(item):
         print("  not an upgrade, but grabbed through Interactive Search: leaving it")
         return False
+    for line in why:
+        print(f"  because {line}")
     if ignore(item):
         values[series_key(IGNORED)] += 1
     return True
@@ -237,6 +247,9 @@ def ignore_unless_interactive(item, values):
 def enforce_delay_profile(declared):
     """Put the declared fields back on the default delay profile if they differ."""
     profile = call("GET", "delayprofile/1")
+    for key in declared:
+        if key not in profile:
+            print(f"WARNING: {APP_NAME} delay profile has no field {key}; setting it anyway")
     changed = {k: v for k, v in declared.items() if profile.get(k) != v}
     if not changed:
         return False
@@ -250,16 +263,18 @@ def enforce_delay_profile(declared):
 
 
 def queue_items():
-    page, items = 1, []
+    # The queue is sorted live, so an item can show up on two pages.
+    page, items = 1, {}
     while True:
         resp = call("GET", "queue", {
             "page": page,
             "pageSize": 100,
             APP["unknown_items_param"]: "false",
         })
-        items += resp["records"]
+        for record in resp["records"]:
+            items.setdefault(record["id"], record)
         if page * resp["pageSize"] >= resp["totalRecords"]:
-            return items
+            return list(items.values())
         page += 1
 
 
@@ -270,8 +285,9 @@ def importable_files(item, claimed):
     imported this run, and gets those of every file returned here added to it.
 
     Returns the files as ManualImportFile, a Counter of skipped files per
-    SKIP_REASONS key, and not_upgrade_only: there is at least one file and
-    each is rejected only as not an upgrade or already imported.
+    SKIP_REASONS key, and not_upgrade: if there is at least one file and each
+    is rejected only as not an upgrade or already imported, a "path: reasons"
+    line per file, otherwise an empty list.
     """
     sonarr = APP_NAME == "sonarr"
     media_id = item[APP["media_id"]]
@@ -288,6 +304,7 @@ def importable_files(item, claimed):
 
     files = []
     skipped = collections.Counter()
+    rejected_as = []
     not_upgrade_only = bool(candidates)
     for c in candidates:
         name = c.get("relativePath") or c.get("path")
@@ -295,6 +312,7 @@ def importable_files(item, claimed):
         claims = set(episode_ids) if sonarr else {media_id}
         reasons = [str(r.get(APP["rejection_field"])) for r in c.get("rejections") or []]
         not_upgrade_only &= bool(reasons) and all(is_old_news(r) for r in reasons)
+        rejected_as.append(f"{c.get('path')}: {'; '.join(reasons)}")
         reason = "rejected"
         if not reasons:
             if (c.get(APP["media"]) or {}).get("id") != media_id:
@@ -341,7 +359,7 @@ def importable_files(item, claimed):
             file["episodeIds"] = episode_ids
             file["releaseType"] = c.get("releaseType", "unknown")
         files.append(file)
-    return files, skipped, not_upgrade_only
+    return files, skipped, rejected_as if not_upgrade_only else []
 
 
 def busy_import():
@@ -359,10 +377,10 @@ def import_blocked(items, values):
     skipped = collections.Counter()
     for item in blocked:
         print(f"{item['title']} ({APP['media']} {item[APP['media_id']]}, {item['downloadId']}):")
-        files, item_skipped, not_upgrade_only = importable_files(item, claimed)
+        files, item_skipped, not_upgrade = importable_files(item, claimed)
         # The app never gets to its own upgrade check on these, so their
         # status messages can't make them leftovers.
-        if not_upgrade_only and ignore_unless_interactive(item, values):
+        if not_upgrade and ignore_unless_interactive(item, values, not_upgrade):
             continue
         skipped += item_skipped
         if not files:
@@ -449,7 +467,7 @@ def main():
 
     for item in filter(is_leftover, items):
         print(f"{item['title']} ({item['downloadId']}): not an upgrade")
-        ignore_unless_interactive(item, values)
+        ignore_unless_interactive(item, values, status_messages(item))
 
     values[series_key(LAST_RUN)] = time.time()
     if path:
