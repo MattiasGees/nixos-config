@@ -78,6 +78,28 @@ class RepairTest(unittest.TestCase):
                 self.assertEqual(status, 0)
                 self.assertIn("ep.nl.srt", output)
 
+    def test_gives_words_in_translations_their_n_back(self):
+        # left: what the model wrote (seen on 2027-01-01 and 2027-01-02)
+        for broken, fixed in [
+            ("Você pode assinar os papéis ou\não pode.", "Você pode assinar os papéis ou\nnão pode."),
+            ("A MAMÃE DELA\nÃO FOI CHAMADA?", "A MAMÃE DELA\nNÃO FOI CHAMADA?"),
+            ("E\nENHUMA MARATONA EM BREVE--", "E\nNENHUMA MARATONA EM BREVE--"),
+        ]:
+            with self.subTest(broken):
+                path = self.write("ep.pt-BR.srt", self.translation(broken))
+                status, output = self.run_repair()
+                self.assertEqual(self.read(path), self.translation(fixed))
+                self.assertEqual(status, 0)
+                self.assertIn("ep.pt-BR.srt': 1", output)
+
+    def test_adds_no_n_anywhere_else(self):
+        text = self.translation("Não, nenhuma.\nNÃO ESTÃO.\nE o pão?", "<i>então\nnão</i>")
+        path = self.write("ep.pt-BR.srt", text)
+        other = self.write("ep.pt.srt", "1\n00:00:01,000 --> 00:00:02,000\nou\não pode\n")
+        self.assertEqual(self.run_repair(), (0, ""))
+        self.assertEqual(self.read(path), text)
+        self.assertIn("\não pode", self.read(other))
+
     def test_keeps_positions_in_translations(self):
         path = self.write("ep.nl.srt", self.translation("{\\an8}Boven", "{\\an8\\i1}Ook"))
         self.assertEqual(self.run_repair(), (0, ""))

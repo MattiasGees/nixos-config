@@ -9,8 +9,9 @@ Only replaces sequences that can't be anything else: "É…" and "AMANHÃ…" lo
 too, but are real Portuguese.
 
 The translation model sometimes writes a line break or the end of italics as half a
-code: "hem\\op", "uit.\\i0}</i>". Only files that Bazarr marked as translated are
-checked for that.
+code: "hem\\op", "uit.\\i0}</i>". In front of an N, that can also cost the N: "não"
+becomes "ão" on the next line. Only files that Bazarr marked as translated are checked
+for that.
 
 Takes the folders to go through as arguments, and logs the files it changes. Skips
 "Subs" folders, so the originals of a release stay.
@@ -28,6 +29,9 @@ BROKEN = re.compile("|".join(SYMBOLS).replace("Ã\u00ad", "(?<![A-ZÀ-Ü])Ã\u00
 TRANSLATED = "# Subtitles translated with "  # Bazarr's first line in a translation
 # Complete codes, like {\an8}, match first and stay.
 BROKEN_CODE = re.compile(r"(?P<code>\{[^{}\n]*\})|(?P<end>(?:\\(?:[ibu][01]?)?\}?)+(?=</[ibu]>|\r?$))|\\+>? *", re.MULTILINE)
+
+# "não" and "nenhum(a)" without their N; what is left isn't a word in Portuguese or Dutch.
+LOST_N = re.compile(r"^(?:ão|enhuma?|ÃO|ENHUMA?)\b", re.MULTILINE)
 
 
 def repair_code(match):
@@ -47,6 +51,8 @@ def repair(path):
     if TRANSLATED in text[:500]:
         count += sum(not match["code"] for match in BROKEN_CODE.finditer(text))
         text = BROKEN_CODE.sub(repair_code, text)
+        text, lost = LOST_N.subn(lambda match: ("N" if match[0].isupper() else "n") + match[0], text)
+        count += lost
     if count:
         # A new file instead of writing into the old one: that can be a hard link
         # to the download, and a crash halfway would leave half a subtitle.
