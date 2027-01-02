@@ -7,7 +7,7 @@ temperature or a repetition penalty. Bazarr then threw the whole translation awa
 every search (Grey's Anatomy S06E21, 2027-01-01). When most letters in the file are
 capitals, the prompt now asks for normal sentence case, before and after the lines:
 asked only before them, the model sometimes still answered in capitals in Portuguese.
-Lines that still come back in capitals (about 1 in 30) are sent once more, in sentence
+Lines that still come back in capitals (about 1 in 20) are sent once more, in sentence
 case: in all lower case, the model answers without any capitals.
 
 If the model still can't do a single cue, that cue keeps its English text. More than
