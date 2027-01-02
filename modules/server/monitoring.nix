@@ -7,7 +7,7 @@
 #   NodeSystemdServiceFailed alert) and node_systemd_timer_last_trigger_seconds
 #   (runs that stop happening). The backup timers are Persistent, so the last
 #   trigger survives a reboot. Its textfile collector also serves metrics files
-#   that jobs write themselves: sonarr-id-match-import (media/sonarr.nix).
+#   that jobs write themselves: arr-queue-cleaner (media/arr-queue-cleaner.nix).
 # - restic exporter :9753: snapshot age/count/size read from the Hetzner repo
 #   every 6h, an independent check that backups actually land offsite.
 # - zfs exporter :9134: pool size/allocation/fragmentation/health and dataset
@@ -19,8 +19,9 @@
 # - Caddy :9180 (media/caddy.nix): per-site request metrics.
 # - exportarr :9707 sonarr, :9708 radarr, :9710 prowlarr, :9712 bazarr: library,
 #   queue, health-check and indexer stats from each app's API.
-# - Textfile metrics written by jobs: Sonarr's ID-match import (media/sonarr.nix)
-#   and what Bazarr and LAPSE do with subtitles (media/subtitle-metrics.nix).
+# - Textfile metrics written by jobs: arr-queue-cleaner for Sonarr and Radarr
+#   (media/arr-queue-cleaner.nix), and what Bazarr and LAPSE do with subtitles
+#   (media/subtitle-metrics.nix).
 # - postgres exporter :9187: the shared PostgreSQL cluster (postgresql.nix).
 # - App metrics enabled in the apps' own modules: Immich :9283/:9284
 #   (media/immich.nix), cloudflared :9181 (cloudflared.nix), the GPU :9835
